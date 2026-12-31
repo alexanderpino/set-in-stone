@@ -1,0 +1,6 @@
+// expect: E0101
+use t
+let B: f32 = NOPE
+let C: f32 = B
+@range(1.0, 5.0) let A1: f32 = B
+@range(1.0, 5.0) let A2: f32 = C

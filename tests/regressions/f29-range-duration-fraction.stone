@@ -1,0 +1,5 @@
+// expect: ok
+use t
+@range(1005ms, 2s) let A: Duration = 1.005s
+@range(0ms, 1.001s) let B: Duration = 1001ms
+@range(0.0005s, 1ms) let C: Duration = 0.5ms + 0.25ms

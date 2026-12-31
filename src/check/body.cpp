@@ -1,6 +1,7 @@
 // Types every expression and checks the rules that are local to one place: rules 2, 3, 6, 7, 9 (parts), 10, 11,
 // 13, 16 to 18, 21 and B9.
 #include <algorithm>
+#include <charconv>
 #include <cmath>
 
 #include "internal.hpp"
@@ -97,10 +98,12 @@ struct Body {
         bool known = false;
     };
     Vec<Slot> worked_out;          // by declaration
+    Vec<std::uint8_t> broken;      // by declaration: a constant already reported, or built on one
+    bool met_broken = false;       // the last value worked out named such a constant
 
     explicit Body(Checker& checker)
         : c(checker), m(checker.m), scope(checker.m.allocator), typed(checker.m.allocator), local_names(checker.m.allocator), ranges(checker.m.allocator), order(checker.m.allocator),
-          worked_out(checker.m.allocator) {}
+          worked_out(checker.m.allocator), broken(checker.m.allocator) {}
 
     void leave(std::size_t mark) {
         scope.truncate(mark);
@@ -2240,12 +2243,14 @@ struct Body {
         }
     }
 
-    // What a number of this type is: integers are exact, `f32` and `Angle` are rounded as they will be stored.
-    enum class Numeric { Whole, Single, Double };
+    // How a number of this type is held: `u64` and the other integers exactly, `Duration` and `Time` as whole
+    // nanoseconds, `f32` and `Angle` rounded as they will be stored.
+    enum class Numeric { Whole, Unsigned, Single, Double };
 
     Numeric numeric_of(TypeId type) const {
         const TypeKind k = kind(type);
-        if (c.is_integer(type)) return Numeric::Whole;
+        if (k == TypeKind::U64) return Numeric::Unsigned;
+        if (c.is_integer(type) || k == TypeKind::Duration || k == TypeKind::Time) return Numeric::Whole;
         return k == TypeKind::F32 || k == TypeKind::Angle ? Numeric::Single : Numeric::Double;
     }
     static double rounded(double v, Numeric as) { return as == Numeric::Single ? static_cast<double>(static_cast<float>(v)) : v; }
@@ -2255,9 +2260,21 @@ struct Body {
         switch (kind(type)) {
             case TypeKind::I32: return v >= INT32_MIN && v <= INT32_MAX;
             case TypeKind::U32: return v >= 0 && v <= UINT32_MAX;
-            case TypeKind::U64: return v >= 0;
             default: return true;
         }
+    }
+
+    static bool apply_unsigned(std::string_view op, std::int64_t& out, std::int64_t right) {
+        const auto a = static_cast<std::uint64_t>(out), b = static_cast<std::uint64_t>(right);
+        std::uint64_t r = 0;
+        if (op == "+" && a <= UINT64_MAX - b) r = a + b;
+        else if (op == "-" && a >= b) r = a - b;
+        else if (op == "*" && (a == 0 || b <= UINT64_MAX / a)) r = a * b;
+        else if (op == "/" && b != 0) r = a / b;
+        else if (op == "%" && b != 0) r = a % b;
+        else return false;
+        out = static_cast<std::int64_t>(r);
+        return true;
     }
 
     static bool apply(std::string_view op, std::int64_t a, std::int64_t b, std::int64_t& out) {
@@ -2300,12 +2317,15 @@ struct Body {
             if (inner == kNoIndex || find_token(t, node, "-") == kNoIndex) return false;
             // the lowest integer has no positive counterpart
             if (as == Numeric::Whole && kind_of(t, inner) == Kind::LiteralExpr) return literal(t, inner, type, true, out);
-            if (!number_of(of_file, inner, type, out, depth + 1) || out.whole == INT64_MIN) return false;
+            if (!number_of(of_file, inner, type, out, depth + 1)) return false;
+            if (as == Numeric::Unsigned) return out.whole == 0;
+            if (out.whole == INT64_MIN) return false;
             out = {-out.real, -out.whole};
             return as != Numeric::Whole || within(out.whole, type);
         }
         if (k == Kind::NameExpr) {
             const std::uint32_t decl = c.find_decl(name_of(t, node), of_file);
+            if (decl < broken.size() && broken[decl] != 0) met_broken = true;
             if (decl >= worked_out.size() || !worked_out[decl].known) return false;
             out = worked_out[decl].value;
             return true;
@@ -2334,6 +2354,10 @@ struct Body {
                     first = false;
                     continue;
                 }
+                if (as == Numeric::Unsigned) {
+                    if (!apply_unsigned(op, out.whole, right.whole)) return false;
+                    continue;
+                }
                 if (as == Numeric::Whole) {
                     if (!apply(op, out.whole, right.whole, out.whole) || !within(out.whole, type)) return false;
                     continue;
@@ -2358,34 +2382,58 @@ struct Body {
         for (std::uint32_t child; children.next(child);) token = child;
         if (token == kNoIndex) return false;
         const std::string_view text = token_name(t, token);
+        std::size_t digits = 0;
+        while (digits < text.size() && ((text[digits] >= '0' && text[digits] <= '9') || text[digits] == '.')) ++digits;
+        if (digits == 0) return false;
+        const std::string_view number = text.substr(0, digits), suffix = text.substr(digits);
+        out = {};
+        if (kind(type) == TypeKind::Duration) return duration(number, suffix, negative, out.whole);
         const Numeric as = numeric_of(type);
-        std::size_t i = 0;
-        if (as == Numeric::Whole) {
+        if (as == Numeric::Whole || as == Numeric::Unsigned) {
             std::uint64_t n = 0;
-            const std::uint64_t most = static_cast<std::uint64_t>(INT64_MAX) + (negative ? 1 : 0);
-            for (; i < text.size() && text[i] >= '0' && text[i] <= '9'; ++i) {
-                const auto digit = static_cast<std::uint64_t>(text[i] - '0');
-                if (n > (most - digit) / 10) return false;
-                n = n * 10 + digit;
+            const auto [end, error] = std::from_chars(number.data(), number.data() + number.size(), n);
+            if (error != std::errc() || end != number.data() + number.size() || !suffix.empty()) return false;
+            if (as == Numeric::Unsigned) {
+                out.whole = static_cast<std::int64_t>(n);
+                return !negative || n == 0;
             }
+            if (n > static_cast<std::uint64_t>(INT64_MAX) + (negative ? 1 : 0)) return false;
             out.whole = static_cast<std::int64_t>(negative ? 0 - n : n);
-            return i > 0 && i == text.size() && within(out.whole, type);
+            return within(out.whole, type);
         }
-        double value = 0, scale = 1;
-        bool fraction = false;
-        for (; i < text.size() && ((text[i] >= '0' && text[i] <= '9') || text[i] == '.'); ++i) {
-            if (text[i] == '.') fraction = true;
-            else {
-                value = value * 10 + (text[i] - '0');
-                if (fraction) scale *= 10;
-            }
+        // rounded once, straight to the type that will hold it
+        std::errc error{};
+        if (as == Numeric::Single) {
+            float value = 0;
+            error = std::from_chars(number.data(), number.data() + number.size(), value).ec;
+            out.real = static_cast<double>(value);
+        } else {
+            error = std::from_chars(number.data(), number.data() + number.size(), out.real).ec;
         }
-        value /= scale;
-        const std::string_view suffix = text.substr(i);
-        if (suffix == "s") value *= 1000;
-        else if (suffix == "min") value *= 60000;
-        out.real = rounded(negative ? -value : value, as);
-        return i > 0;
+        if (negative) out.real = -out.real;
+        return error == std::errc();
+    }
+
+    // `1.005s` is exactly 1005000000 ns; what lies below a nanosecond is dropped.
+    static bool duration(std::string_view number, std::string_view suffix, bool negative, std::int64_t& out) {
+        const std::int64_t unit = suffix == "ms" ? 1'000'000 : suffix == "s" ? 1'000'000'000 : suffix == "min" ? 60'000'000'000 : 0;
+        if (unit == 0) return false;
+        std::int64_t whole = 0, part = 0, scale = unit;
+        std::size_t i = 0;
+        for (; i < number.size() && number[i] != '.'; ++i) {
+            const std::int64_t digit = number[i] - '0';
+            if (whole > (INT64_MAX / unit - digit) / 10) return false;
+            whole = whole * 10 + digit;
+        }
+        for (++i; i < number.size(); ++i) {
+            if (number[i] == '.') return false;
+            scale /= 10;
+            part += (number[i] - '0') * scale;
+        }
+        if (whole * unit > INT64_MAX - part) return false;
+        out = whole * unit + part;
+        if (negative) out = -out;
+        return true;
     }
 
     // Every constant after the ones it names (`order`), then each `@range` against them.
@@ -2405,7 +2453,9 @@ struct Body {
                 if (k != Kind::Type && k != Kind::Annotation) value = node_of(child);
             }
             Value found;
+            met_broken = false;
             if (value != kNoIndex && number_of(d.file, value, d.type, found)) worked_out[decl] = {found, true};
+            if (met_broken) broken[decl] = 1;
         }
         for (const Range_& r : ranges) {
             if (c.oom) return;
@@ -2416,15 +2466,21 @@ struct Body {
                 continue;
             }
             Value lo, hi, x;
-            if (!number_of(r.file, r.lo, r.type, lo) || !number_of(r.file, r.hi, r.type, hi) ||
-                !number_of(r.file, r.value, r.type, x)) {
+            met_broken = false;
+            const bool told = number_of(r.file, r.lo, r.type, lo) && number_of(r.file, r.hi, r.type, hi) &&
+                              number_of(r.file, r.value, r.type, x);
+            if (met_broken) continue;  // its cause is already reported
+            if (!told) {
                 c.report("E0708", at, {"`@range` needs a value the checker can work out"}, {},
                          "use literals, constants and `+ - * / %`");
                 continue;
             }
-            const bool whole = numeric_of(r.type) == Numeric::Whole;
-            if (whole ? lo.whole > hi.whole || x.whole < lo.whole || x.whole > hi.whole
-                      : lo.real > hi.real || x.real < lo.real || x.real > hi.real)
+            const auto outside = [](auto low, auto high, auto v) { return low > high || v < low || v > high; };
+            const Numeric as = numeric_of(r.type);
+            const auto u = [](std::int64_t v) { return static_cast<std::uint64_t>(v); };
+            if (as == Numeric::Whole ? outside(lo.whole, hi.whole, x.whole)
+                : as == Numeric::Unsigned ? outside(u(lo.whole), u(hi.whole), u(x.whole))
+                                          : outside(lo.real, hi.real, x.real))
                 c.report("E0706", at, {"the value must lie in `@range(lo, hi)`"}, {}, "widen the range or change the value");
         }
     }
@@ -2460,6 +2516,7 @@ struct Body {
         require(value, got, d.type);
         range(d.node, value, d.type);
         settle();
+        if (body_failed && index < broken.size()) broken[index] = 1;
     }
 
     void constant_uses(std::uint32_t of_file, std::uint32_t node, Vec<std::uint32_t>& uses_) {
@@ -2476,6 +2533,8 @@ struct Body {
     void constant_cycles() {
         Vec<std::uint32_t> uses_(m.allocator), begin(m.allocator), end(m.allocator), work(m.allocator);
         Vec<std::uint8_t> state(m.allocator);
+        for (std::uint32_t i = 0; i < m.decls.size() && !c.oom; ++i)
+            if (!broken.push(0)) c.oom = true;
         for (std::uint32_t i = 0; i < m.decls.size() && !c.oom; ++i) {
             const Decl& d = m.decls[i];
             if (!begin.push(static_cast<std::uint32_t>(uses_.size()))) c.oom = true;
@@ -2499,6 +2558,7 @@ struct Body {
                     c.report("E0106", c.name_place(m.decls[v]), {"`", m.decls[to].name, "` is defined through itself"}, {},
                              "give one of them a value of its own", c.name_place(m.decls[to]));
                     begin[v] = end[v];  // one report per constant
+                    broken[v] = 1;
                 } else if (state[to] == 0) {
                     state[to] = 1;
                     if (!work.push(to)) c.oom = true;
