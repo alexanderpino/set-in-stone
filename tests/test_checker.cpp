@@ -128,10 +128,12 @@ STONE_TEST(checker, review_cases_are_rejected) {
     CHECK(cases.size() == 5);
     for (const fs::path& path : cases) {
         const std::string text = support::read_file(path.string());
-        const std::string expected = text.substr(text.find(": ") + 2, 5);
+        const std::size_t from = text.find(": ") + 2;
+        const std::string expected = text.substr(from, text.find('\n', from) - from);
         const auto reports = run(with_context(path));
-        CHECK_MSG(!reports.empty() && reports[0].code == expected && reports.size() == 1,
-                  path.filename().string() + ": " + listing(reports));
+        std::string codes;
+        for (const Report& r : reports) codes += (codes.empty() ? "" : " ") + r.code;
+        CHECK_MSG(codes == expected, path.filename().string() + ": " + listing(reports));
     }
 }
 

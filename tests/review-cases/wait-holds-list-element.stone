@@ -1,4 +1,4 @@
-// expect: E0305
+// expect: E0305 E0603
 use t
 struct Slot { charge: u32 }
 state Belt { slots: List<Slot, 4> }
