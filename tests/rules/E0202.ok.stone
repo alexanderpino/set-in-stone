@@ -1,0 +1,2 @@
+use t
+fn f(n: i32) -> f32 { twice(f32(n)) }

@@ -1,0 +1,5 @@
+use t
+behavior b() {
+    wait 1s
+    wait say(title(self))
+}

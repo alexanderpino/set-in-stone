@@ -1,0 +1,6 @@
+use t
+behavior b() {
+    let mut x: f32 = 0.0
+    hold x = 1.0
+    wait tick
+}

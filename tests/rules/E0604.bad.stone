@@ -1,0 +1,7 @@
+use t
+behavior b() {
+    sync {
+        one => return
+        two => wait tick
+    }
+}

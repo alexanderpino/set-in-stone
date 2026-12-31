@@ -1,0 +1,6 @@
+use t
+fn f() -> u32 {
+    let x: u32 = 1
+    x = 2
+    x
+}

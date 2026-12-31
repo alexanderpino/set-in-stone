@@ -1,0 +1,7 @@
+use t
+behavior b() {
+    let x = now()
+    let y = x
+    checkpoint a
+    wait tick
+}

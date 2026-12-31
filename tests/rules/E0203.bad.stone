@@ -1,0 +1,2 @@
+use t
+fn f(v: Vec3) -> f32 { v.w }

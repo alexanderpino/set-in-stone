@@ -1,0 +1,5 @@
+use t
+behavior b() {
+    self.Locked.value = 1.0
+    wait tick
+}

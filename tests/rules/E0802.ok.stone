@@ -1,0 +1,6 @@
+use t
+behavior b() {
+    let mut xs: List<Vec3, 8> = []
+    wait tick
+    let n = xs.len()
+}

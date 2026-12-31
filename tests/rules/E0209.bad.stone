@@ -1,0 +1,7 @@
+use t
+fn f(o: Option<u32>) -> u32 {
+    match o {
+        Kind::A => 1
+        _ => 0
+    }
+}

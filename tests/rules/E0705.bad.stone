@@ -1,0 +1,4 @@
+use t
+fn f(e: EntityId) -> f32 requires seen(e) {
+    1.0
+}

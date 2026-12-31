@@ -1,0 +1,2 @@
+use t
+fn f(v: Vec3) -> Vec3 { v * 2.0 }

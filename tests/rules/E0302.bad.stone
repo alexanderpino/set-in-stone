@@ -1,0 +1,8 @@
+use t
+fn inc(mut x: u32) {
+    x += 1
+}
+fn f() {
+    let mut n: u32 = 0
+    inc(n)
+}

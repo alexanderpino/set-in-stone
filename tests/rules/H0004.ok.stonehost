@@ -1,0 +1,3 @@
+host h
+enum K { A }
+enum L { B }

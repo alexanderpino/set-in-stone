@@ -1,0 +1,6 @@
+use t
+behavior b() emits(hurt, ping) {
+    ping()
+    hurt(self, 1.0)
+    wait tick
+}

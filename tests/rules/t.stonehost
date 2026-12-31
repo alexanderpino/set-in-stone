@@ -1,0 +1,19 @@
+host t
+component Body { pos: Vec3, speed: f32 }
+component Mover { vel: Vec3, name: str<16> }
+component Locked { value: f32 } readonly
+component Health { hp: f32, max: f32 }
+component Follow { target: EntityId }
+enum Kind { A, B }
+enum PayError { Poor(u32), Refused }
+event Hit(who: EntityId, amount: f32)
+let LIMIT: f32 = 10.0
+fn title(who: EntityId) -> str pure
+fn twice(x: f32) -> f32 pure
+fn seen(who: EntityId) -> bool reads(any.Body)
+command hurt(target: EntityId, amount: f32) writes(target.Health)
+command ping() writes(host.Log)
+task go(goal: Vec3) writes(self.Mover)
+task say(line: str) external writes(host.Dialogue)
+task pay(amount: u32) -> Result<u32, PayError> writes(host.Wallet)
+task take(mut n: u32) writes(host.Log)

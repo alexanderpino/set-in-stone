@@ -1,0 +1,2 @@
+host h
+command c(points: List<Vec3>) writes(host.Log)

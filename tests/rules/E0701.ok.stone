@@ -1,0 +1,4 @@
+use t
+behavior b() {
+    let _ = wait pay(1)
+}

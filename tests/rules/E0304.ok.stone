@@ -1,0 +1,5 @@
+use t
+let X: u32 = 1
+fn f() {
+    let y = X
+}

@@ -1,0 +1,229 @@
+// The checker against the scripts in tests/rules and tests/review-cases and the Part C examples.
+#include <algorithm>
+#include <filesystem>
+#include <system_error>
+
+#include "harness.hpp"
+#include "stone/check.hpp"
+#include "support.hpp"
+
+namespace {
+
+namespace fs = std::filesystem;
+
+const std::string kTests = std::string(STONE_SOURCE_DIR) + "/tests/";
+
+struct Source {
+    std::string name, text;
+    bool header;
+};
+
+Source load(const fs::path& path) {
+    return {path.filename().string(), support::read_file(path.string()), path.extension() == ".stonehost"};
+}
+
+struct Report {
+    std::string code;
+    std::uint32_t file, start;
+    std::uint32_t fix_start, fix_end;
+    std::string replacement;
+    bool certain;
+    std::string message;
+};
+
+std::vector<Report> run(const std::vector<Source>& sources) {
+    std::vector<stone::SourceInput> inputs;
+    for (const Source& s : sources) inputs.push_back({s.name, s.text, s.header});
+    auto module = stone::check(inputs);
+    std::vector<Report> out;
+    if (!module) {
+        out.push_back({"<failed>", 0, 0, 0, 0, "", false, module.error().message});
+        return out;
+    }
+    const std::string_view strings = stone::view(module->strings);
+    for (const stone::CheckDiagnostic& d : module->diagnostics) {
+        const bool certain = d.confidence != nullptr && std::string_view(d.confidence) == "certain";
+        out.push_back({d.code, d.file, d.start, d.fix_start, d.fix_end,
+                       d.confidence ? std::string(strings.substr(d.replace_start, d.replace_length)) : std::string(), certain,
+                       std::string(strings.substr(d.message_start, d.message_length))});
+    }
+    return out;
+}
+
+std::string listing(const std::vector<Report>& reports) {
+    std::string out;
+    for (const Report& r : reports) out += r.code + "@" + std::to_string(r.start) + " " + r.message + "; ";
+    return out;
+}
+
+std::vector<fs::path> files_in(const char* directory) {
+    std::vector<fs::path> out;
+    std::error_code error;
+    for (fs::directory_iterator it(kTests + directory, error), end; !error && it != end; it.increment(error))
+        out.push_back(it->path());
+    std::sort(out.begin(), out.end());
+    return out;
+}
+
+// The shared header, the file's `.lib.stone` when it has one, and the file itself last.
+std::vector<Source> with_context(const fs::path& path) {
+    std::vector<Source> sources;
+    if (path.extension() == ".stone") {
+        sources.push_back(load(kTests + "rules/t.stonehost"));
+        const std::string name = path.filename().string();
+        const fs::path lib = path.parent_path() / (name.substr(0, name.find('.')) + ".lib.stone");
+        std::error_code error;
+        if (fs::exists(lib, error)) sources.push_back(load(lib));
+    }
+    sources.push_back(load(path));
+    return sources;
+}
+
+bool is_case(const fs::path& path, const char* marker) {
+    return path.filename().string().find(marker) != std::string::npos;
+}
+
+std::string code_of(const fs::path& path) {
+    const std::string name = path.filename().string();
+    return name.substr(0, name.find('.'));
+}
+
+std::vector<Source> part_c() {
+    std::vector<Source> sources{load(kTests + "golden/host.stonehost")};
+    for (const char* name : support::kExamples) sources.push_back(load(kTests + "golden/" + name + ".stone"));
+    return sources;
+}
+
+}  // namespace
+
+STONE_TEST(checker, part_c_examples_are_accepted) {
+    const auto reports = run(part_c());
+    CHECK_MSG(reports.empty(), listing(reports));
+}
+
+STONE_TEST(checker, each_rejected_script_gives_its_code_once) {
+    int seen = 0;
+    for (const fs::path& path : files_in("rules")) {
+        if (!is_case(path, ".bad.")) continue;
+        ++seen;
+        const auto reports = run(with_context(path));
+        CHECK_MSG(reports.size() == 1 && reports[0].code == code_of(path), path.filename().string() + ": " + listing(reports));
+    }
+    CHECK(seen >= 50);
+}
+
+STONE_TEST(checker, accepted_scripts_pass) {
+    int seen = 0;
+    for (const fs::path& path : files_in("rules")) {
+        if (!is_case(path, ".ok.")) continue;
+        ++seen;
+        const auto reports = run(with_context(path));
+        CHECK_MSG(reports.empty(), path.filename().string() + ": " + listing(reports));
+    }
+    CHECK(seen >= 50);
+}
+
+STONE_TEST(checker, review_cases_are_rejected) {
+    const auto cases = files_in("review-cases");
+    CHECK(cases.size() == 5);
+    for (const fs::path& path : cases) {
+        const std::string text = support::read_file(path.string());
+        const std::string expected = text.substr(text.find(": ") + 2, 5);
+        const auto reports = run(with_context(path));
+        CHECK_MSG(!reports.empty() && reports[0].code == expected && reports.size() == 1,
+                  path.filename().string() + ": " + listing(reports));
+    }
+}
+
+STONE_TEST(checker, certain_fixes_remove_their_error) {
+    int applied = 0;
+    for (const fs::path& path : files_in("rules")) {
+        if (!is_case(path, ".bad.")) continue;
+        auto sources = with_context(path);
+        const auto reports = run(sources);
+        if (reports.size() != 1 || !reports[0].certain) continue;
+        const Report& r = reports[0];
+        sources[r.file].text.replace(r.fix_start, r.fix_end - r.fix_start, r.replacement);
+        const auto again = run(sources);
+        ++applied;
+        CHECK_MSG(again.empty(), path.filename().string() + " after `" + r.replacement + "`: " + listing(again));
+    }
+    CHECK(applied >= 5);
+}
+
+// Every code the checker can report is documented and has a rejected and an accepted script.
+STONE_TEST(checker, every_code_is_documented_and_tested) {
+    const std::string documented = support::read_file(std::string(STONE_SOURCE_DIR) + "/docs/errors.md");
+    std::error_code error;
+    std::vector<std::string> codes;
+    for (fs::directory_iterator it(std::string(STONE_SOURCE_DIR) + "/src/check", error), end; !error && it != end;
+         it.increment(error)) {
+        const std::string text = support::read_file(it->path().string());
+        for (std::size_t at = text.find('"'); at != std::string::npos; at = text.find('"', at + 1)) {
+            if (at + 6 >= text.size() || text[at + 6] != '"' || (text[at + 1] != 'E' && text[at + 1] != 'H') || text[at + 2] != '0')
+                continue;
+            codes.push_back(text.substr(at + 1, 5));
+        }
+    }
+    CHECK(codes.size() > 50);
+    for (const std::string& code : codes) {
+        CHECK_MSG(documented.find("| " + code + " |") != std::string::npos, code + " is not in docs/errors.md");
+        const std::string extension = code[0] == 'H' ? ".stonehost" : ".stone";
+        CHECK_MSG(fs::exists(kTests + "rules/" + code + ".bad" + extension, error) &&
+                      fs::exists(kTests + "rules/" + code + ".ok" + extension, error),
+                  code + " has no script pair");
+    }
+}
+
+STONE_TEST(checker, one_unknown_name_in_a_long_expression_is_one_error) {
+    const auto reports = run({{"s.stone", "fn f() -> f32 {\n    a + b * c - d / e\n}\n", false}});
+    CHECK_MSG(reports.size() == 1, listing(reports));
+}
+
+STONE_TEST(checker, missing_use_points_at_the_call_and_fixes_the_use_line) {
+    auto sources = with_context(kTests + "rules/E0103.bad.stone");
+    sources.back().text = "use nothing\nfn f() -> f32 { LIMIT }\n";
+    sources.insert(sources.begin(), {"n.stonehost", "host nothing\n", true});
+    const auto reports = run(sources);
+    REQUIRE(reports.size() == 1 && reports[0].certain);
+    CHECK(reports[0].code == "E0103" && reports[0].start > reports[0].fix_start && reports[0].replacement == ", t");
+}
+
+STONE_TEST(checker, frame_error_names_the_size_per_arm) {
+    const std::string script =
+        "behavior b() {\n    race {\n        big => {\n            let xs: List<Vec3, 90> = []\n            wait tick\n"
+        "            let n = xs.len()\n        }\n        small => wait tick\n    }\n}\n";
+    const auto reports = run({{"s.stone", script, false}});
+    REQUIRE(reports.size() == 1 && reports[0].code == "E0802");
+    CHECK_MSG(reports[0].message.find("big") != std::string::npos && reports[0].message.find("small") != std::string::npos,
+              reports[0].message);
+}
+
+STONE_TEST(checker, syntax_errors_are_reported_and_nothing_else_is_checked) {
+    const auto reports = run({{"s.stone", "const X: i32 = missing\n", false}});
+    REQUIRE(reports.size() == 1);
+    CHECK(reports[0].code == "S0101");
+}
+
+STONE_TEST(checker, schema_lists_inferred_effects) {
+    const auto sources = part_c();
+    std::vector<stone::SourceInput> inputs;
+    for (const Source& s : sources) inputs.push_back({s.name, s.text, s.header});
+    auto module = stone::check(inputs);
+    REQUIRE(module);
+    auto json = stone::schema_json(*module);
+    REQUIRE(json);
+    const std::string text = support::text_of(*json);
+    auto document = stone::json::parse(text);
+    REQUIRE(document);
+    bool found = false;
+    for (auto item = document->root().get("scripts").first(); item; item = item.next()) {
+        if (item.get("name").str() != "fight") continue;
+        found = true;
+        std::string emits;
+        for (auto e = item.get("emits").first(); e; e = e.next()) emits += std::string(e.str()) + " ";
+        CHECK_MSG(emits == "damage ", emits);
+        CHECK(item.get("frame_bytes").number() > 0);
+    }
+    CHECK(found);
+}

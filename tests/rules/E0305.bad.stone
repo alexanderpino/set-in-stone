@@ -1,0 +1,4 @@
+use t
+behavior b(mut x: f32) {
+    wait forever
+}

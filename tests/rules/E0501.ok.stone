@@ -1,0 +1,2 @@
+use t
+state S { name: str<8> }

@@ -1,0 +1,8 @@
+use t
+behavior b() {
+    sync {
+        one => self.Health.hp = 1.0
+        two => self.Health.hp = 2.0
+    }
+    wait tick
+}

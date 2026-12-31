@@ -1,0 +1,6 @@
+use t
+state S { n: u32 }
+behavior b(mut st: S) {
+    st.n = 1
+    wait forever
+}

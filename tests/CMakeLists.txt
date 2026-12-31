@@ -5,13 +5,14 @@ add_executable(stone_tests
     test_diagnostics.cpp
     test_format.cpp
     test_cards.cpp
-    test_memory.cpp)
+    test_memory.cpp
+    test_checker.cpp)
 target_link_libraries(stone_tests PRIVATE stone_compiler stone_flags)
 target_compile_definitions(stone_tests PRIVATE STONE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
 
 stone_copy_asan_runtime(stone_tests)
 
-foreach(suite tree diagnostics format cards memory)
+foreach(suite tree diagnostics format cards memory checker)
     add_test(NAME ${suite} COMMAND stone_tests ${suite}.)
 endforeach()
 
