@@ -33,13 +33,13 @@ void Checker::report(const char* code, Place at, std::initializer_list<std::stri
         d.confidence = fix.confidence;
     }
     d.hint = hint;
-    if (out.failed || !m.diagnostics.push(d)) oom = true;
+    if (out.failed || !m.diagnostics.push(d) ||
+        !error_index.add(std::uint64_t{at.file} << 32 | at.start, static_cast<std::uint32_t>(m.diagnostics.size() - 1)))
+        oom = true;
 }
 
 bool Checker::has_error_at(std::uint32_t file, std::uint32_t start) const {
-    for (const CheckDiagnostic& d : m.diagnostics)
-        if (d.file == file && d.start == start) return true;
-    return false;
+    return error_index.any(std::uint64_t{file} << 32 | start, [](std::uint32_t) { return true; });
 }
 
 }  // namespace checking

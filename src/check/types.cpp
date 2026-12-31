@@ -13,11 +13,17 @@ bool Checker::setup_types() {
 }
 
 TypeId Checker::intern(TypeKind k, TypeId a, TypeId b, std::uint32_t count, std::uint32_t decl) {
-    for (std::size_t i = 0; i < m.types.size(); ++i) {
+    const std::uint32_t key[] = {static_cast<std::uint32_t>(k), a, b, count, decl};
+    const std::uint64_t hash = hash_of(std::string_view(reinterpret_cast<const char*>(key), sizeof key));
+    TypeId found = kNoIndex;
+    type_index.any(hash, [&](std::uint32_t i) {
         const Type& t = m.types[i];
-        if (t.kind == k && t.a == a && t.b == b && t.count == count && t.decl == decl) return static_cast<TypeId>(i);
-    }
-    if (!m.types.push(Type{k, 0, a, b, count, decl})) {
+        if (t.kind != k || t.a != a || t.b != b || t.count != count || t.decl != decl) return false;
+        found = i;
+        return true;
+    });
+    if (found != kNoIndex) return found;
+    if (!m.types.push(Type{k, 0, a, b, count, decl}) || !type_index.add(hash, static_cast<std::uint32_t>(m.types.size() - 1))) {
         oom = true;
         return basic(TypeKind::Error);
     }
@@ -39,50 +45,72 @@ TypeId Checker::resolve(TypeId t) const {
 
 bool Checker::is_integer(TypeId t) const {
     const Type& x = type(t);
-    return (x.kind >= TypeKind::I32 && x.kind <= TypeKind::U64) || (x.kind == TypeKind::Var && x.constraint == 1);
+    return (x.kind >= TypeKind::I32 && x.kind <= TypeKind::U64) ||
+           (x.kind == TypeKind::Var && (x.constraint == 1 || x.constraint == 3));
 }
 bool Checker::is_float(TypeId t) const {
     const Type& x = type(t);
     return x.kind == TypeKind::F32 || x.kind == TypeKind::F64 || (x.kind == TypeKind::Var && x.constraint == 2);
 }
 
+bool Checker::visit(TypeId t) {
+    while (marks.size() <= t)
+        if (!marks.push(0)) {
+            oom = true;
+            return false;
+        }
+    if (marks[t] == visit_round) return false;
+    marks[t] = visit_round;
+    return true;
+}
+
+bool Checker::occurs(TypeId var, TypeId in) {
+    ++visit_round;
+    pending.clear();
+    if (!pending.push(in)) oom = true;
+    while (!pending.empty() && !oom) {
+        const TypeId t = resolve(pending.back());
+        pending.pop();
+        if (t == var) return true;
+        if (!visit(t)) continue;
+        const Type& x = m.types[t];
+        if ((x.a != kNoIndex && !pending.push(x.a)) || (x.b != kNoIndex && !pending.push(x.b))) oom = true;
+    }
+    return false;
+}
+
 bool Checker::unify(TypeId x, TypeId y) {
+    int steps = 512;
+    return unify_bounded(x, y, 0, steps);
+}
+
+// Bounded, because types that share parts would otherwise be compared once per path.
+bool Checker::unify_bounded(TypeId x, TypeId y, int depth, int& steps) {
     x = resolve(x);
     y = resolve(y);
     if (x == y) return true;
+    if (depth > kMaxTypeDepth || --steps < 0) return false;
     const Type a = m.types[x], b = m.types[y];
     if (a.kind == TypeKind::Error || b.kind == TypeKind::Error || a.kind == TypeKind::Never || b.kind == TypeKind::Never)
         return true;
+    // constraints: 0 anything, 1 an integer, 2 a float, 3 a signed integer
     const auto bind = [&](TypeId var, TypeId other) {
         const Type v = m.types[var], o = m.types[other];
-        if (v.constraint == 1) {
+        const bool integer = v.constraint == 1 || v.constraint == 3;
+        if (v.constraint != 0) {
             if (o.kind == TypeKind::Var) {
-                if (o.constraint == 2) return false;
-                if (o.constraint == 0) {
+                if (o.constraint != 0 && integer != (o.constraint != 2)) return false;
+                if (o.constraint == 0 || (v.constraint == 3 && o.constraint == 1)) {
                     m.types[other].a = var;
                     return true;
                 }
-            } else if (!is_integer(other)) {
+            } else if (integer ? !is_integer(other) : !is_float(other)) {
                 return false;
-            }
-        } else if (v.constraint == 2) {
-            if (o.kind == TypeKind::Var) {
-                if (o.constraint == 1) return false;
-                if (o.constraint == 0) {
-                    m.types[other].a = var;
-                    return true;
-                }
-            } else if (!is_float(other)) {
+            } else if (v.constraint == 3 && (o.kind == TypeKind::U32 || o.kind == TypeKind::U64)) {
                 return false;
             }
         }
-        // a variable never contains itself
-        for (TypeId inner = other, steps = 0; steps < kMaxTypeDepth; ++steps) {
-            const Type& t = type(inner);
-            if (t.a == kNoIndex) break;
-            if (resolve(t.a) == var) return false;
-            inner = t.a;
-        }
+        if (occurs(var, other)) return false;
         m.types[var].a = other;
         return true;
     };
@@ -90,7 +118,8 @@ bool Checker::unify(TypeId x, TypeId y) {
     if (b.kind == TypeKind::Var) return bind(y, x);
     if (a.kind != b.kind || a.count != b.count || a.decl != b.decl) return false;
     if ((a.a == kNoIndex) != (b.a == kNoIndex) || (a.b == kNoIndex) != (b.b == kNoIndex)) return false;
-    return (a.a == kNoIndex || unify(a.a, b.a)) && (a.b == kNoIndex || unify(a.b, b.b));
+    return (a.a == kNoIndex || unify_bounded(a.a, b.a, depth + 1, steps)) &&
+           (a.b == kNoIndex || unify_bounded(a.b, b.b, depth + 1, steps));
 }
 
 bool Checker::assignable(TypeId from, TypeId to) {
@@ -101,7 +130,7 @@ bool Checker::assignable(TypeId from, TypeId to) {
     return unify(from, to);
 }
 
-void Checker::type_name(TypeId t, Text& out) const {
+void Checker::type_name(TypeId t, Text& out, int depth) const {
     static constexpr const char* kNames[] = {"?",   "()",  "!",    "bool", "i32",  "u32",      "i64",  "u64",
                                              "f32", "f64", "str",  "Vec2", "Vec3", "Quat",     "Color", "EntityId",
                                              "Time", "Duration", "Angle"};
@@ -111,7 +140,13 @@ void Checker::type_name(TypeId t, Text& out) const {
         o.put(kNames[static_cast<int>(x.kind)]);
         return;
     }
-    const auto inner = [&](TypeId i) { type_name(i, out); };
+    // a name is for people: deeper than this it says nothing, and shared parts would repeat without end
+    constexpr int kNamedDepth = 5;
+    if (depth >= kNamedDepth) {
+        o.put("..");
+        return;
+    }
+    const auto inner = [&](TypeId i) { type_name(i, out, depth + 1); };
     switch (x.kind) {
         case TypeKind::Option: o.put("Option<"), inner(x.a), o.put('>'); break;
         case TypeKind::Result: o.put("Result<"), inner(x.a), o.put(", "), inner(x.b), o.put('>'); break;
@@ -119,7 +154,7 @@ void Checker::type_name(TypeId t, Text& out) const {
         case TypeKind::FixedList: o.put("List<"), inner(x.a), o.put(", "), o.number(x.count), o.put('>'); break;
         case TypeKind::FixedStr: o.put("str<"), o.number(x.count), o.put('>'); break;
         case TypeKind::Range: o.put("range"); break;
-        case TypeKind::Var: o.put(x.constraint == 1 ? "integer" : x.constraint == 2 ? "float" : "_"); break;
+        case TypeKind::Var: o.put(x.constraint == 2 ? "float" : x.constraint != 0 ? "integer" : "_"); break;
         default: o.put(x.decl == kNoIndex ? "?" : m.decls[x.decl].name); break;
     }
 }
@@ -151,7 +186,7 @@ bool Checker::compute_storable(TypeId t, int depth) {
         case TypeKind::Str: case TypeKind::List: case TypeKind::Range: case TypeKind::State: return false;
         case TypeKind::Option: case TypeKind::FixedList: return storable(x.a, depth + 1);
         case TypeKind::Result: return storable(x.a, depth + 1) && storable(x.b, depth + 1);
-        case TypeKind::Struct: {
+        case TypeKind::Struct: case TypeKind::Component: case TypeKind::Event: {
             const Decl& d = m.decls[x.decl];
             for (std::uint32_t i = 0; i < d.member_count; ++i)
                 if (!storable(m.members[d.first_member + i].type, depth + 1)) return false;

@@ -96,6 +96,63 @@ inline Range node_range(const Tree& tree, std::uint32_t node) {
     return r;
 }
 
+// ---- lookup ----
+
+inline std::uint64_t hash_of(std::string_view text, std::uint64_t seed = 0) {
+    std::uint64_t h = 0xCBF29CE484222325ull ^ (seed * 0x9E3779B97F4A7C15ull);
+    for (char ch : text) h = (h ^ static_cast<unsigned char>(ch)) * 0x100000001B3ull;
+    return h;
+}
+
+// A multimap from a hash to indexes, newest first. Only the latest entries can be taken out again.
+class HashIndex {
+public:
+    explicit HashIndex(Allocator allocator) : heads_(allocator), entries_(allocator) {}
+    [[nodiscard]] bool add(std::uint64_t hash, std::uint32_t value) {
+        if (entries_.size() >= heads_.size() && !grow()) return false;
+        const std::size_t bucket = hash & (heads_.size() - 1);
+        if (!entries_.push({hash, value, heads_[bucket]})) return false;
+        heads_[bucket] = static_cast<std::uint32_t>(entries_.size() - 1);
+        return true;
+    }
+    // Calls `visit(value)` for each entry of `hash` until it answers true.
+    template <class Visit>
+    bool any(std::uint64_t hash, Visit visit) const {
+        if (heads_.empty()) return false;
+        for (std::uint32_t i = heads_[hash & (heads_.size() - 1)]; i != kNoIndex; i = entries_[i].next)
+            if (entries_[i].hash == hash && visit(entries_[i].value)) return true;
+        return false;
+    }
+    std::size_t size() const { return entries_.size(); }
+    void truncate(std::size_t count) {
+        while (entries_.size() > count) {
+            heads_[entries_.back().hash & (heads_.size() - 1)] = entries_.back().next;
+            entries_.pop();
+        }
+    }
+
+private:
+    struct Entry {
+        std::uint64_t hash;
+        std::uint32_t value, next;
+    };
+    bool grow() {
+        const std::size_t wanted = heads_.empty() ? 64 : heads_.size() * 2;
+        if (!heads_.reserve(wanted)) return false;  // the old table stays usable
+        heads_.clear();
+        for (std::size_t i = 0; i < wanted; ++i)
+            if (!heads_.push(kNoIndex)) return false;
+        for (std::size_t i = 0; i < entries_.size(); ++i) {
+            const std::size_t bucket = entries_[i].hash & (wanted - 1);
+            entries_[i].next = heads_[bucket];
+            heads_[bucket] = static_cast<std::uint32_t>(i);
+        }
+        return true;
+    }
+    Vec<std::uint32_t> heads_;
+    Vec<Entry> entries_;
+};
+
 // ---- builtins ----
 
 enum class Builtin : std::uint32_t {
@@ -129,11 +186,22 @@ struct Checker {
     TypeKind kind(TypeId t) const { return m.types[resolve(t)].kind; }
     const Type& type(TypeId t) const { return m.types[resolve(t)]; }
     bool unify(TypeId x, TypeId y);
+    bool unify_bounded(TypeId x, TypeId y, int depth, int& steps);
+    bool occurs(TypeId var, TypeId in);
+    // Marks a type as seen in the current round; false when it already was.
+    bool visit(TypeId t);
+    std::uint32_t visit_round = 0;
+    Vec<std::uint32_t> marks{m.allocator};
+    Vec<TypeId> pending{m.allocator};
+    HashIndex type_index{m.allocator};
+    HashIndex decl_index{m.allocator};
+    HashIndex member_index{m.allocator};
+    HashIndex error_index{m.allocator};  // diagnostics by place
     bool assignable(TypeId from, TypeId to);
     bool is_integer(TypeId t) const;
     bool is_float(TypeId t) const;
     bool is_numeric(TypeId t) const { return is_integer(t) || is_float(t); }
-    void type_name(TypeId t, Text& out) const;
+    void type_name(TypeId t, Text& out, int depth = 0) const;
     bool storable(TypeId t, int depth = 0);
     // Bytes and alignment as in ARCHITECTURE.md section 1; false for a type that contains itself.
     bool layout(TypeId t, std::uint32_t& size, std::uint32_t& align, int depth = 0);
@@ -159,6 +227,11 @@ struct Checker {
 
     // declare.cpp
     void declare_all();
+    // One error per missing section of a file, with the `use` fix.
+    void report_missing_use(std::uint32_t file, Range at, std::uint32_t decl);
+    Vec<std::uint64_t> said{m.allocator};  // causes already reported once per file
+    bool first_time(std::uint64_t cause);
+    [[nodiscard]] bool add_member(std::uint32_t decl, const Member& member);
     std::uint32_t find_decl(std::string_view name, std::uint32_t from_file, std::uint32_t* hidden = nullptr) const;
     std::uint32_t find_member(const Decl& d, std::string_view name) const;
     // `variables` binds the type names of `enum E` parameters.

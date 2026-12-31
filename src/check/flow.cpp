@@ -1,5 +1,8 @@
 // Rules that follow control: recursion, effects, certain waits, arm conflicts, checkpoints, what lives across a wait
 // and the frame size (rules 9, 12, 15, 17, 19 and B4).
+#include <algorithm>
+#include <bit>
+
 #include "internal.hpp"
 
 namespace stone::checking {
@@ -87,10 +90,14 @@ struct Flow {
     Vec<std::uint32_t> loop_slot;  // per node, into `loop_words`
     Vec<std::uint64_t> loop_words;
     bool grew = false;
+    Vec<std::uint32_t> touched;    // nodes whose side tables the next routine must reset
+    HashIndex effect_index;        // into `effects`
+    std::uint64_t held = 0;        // bytes of temporaries kept by the loops around
 
     explicit Flow(Checker& checker)
         : c(checker), m(checker.m), effects(checker.m.allocator), cost(checker.m.allocator),
-          reported_local(checker.m.allocator), loop_slot(checker.m.allocator), loop_words(checker.m.allocator) {}
+          reported_local(checker.m.allocator), loop_slot(checker.m.allocator), loop_words(checker.m.allocator),
+          touched(checker.m.allocator), effect_index(checker.m.allocator) {}
 
     const Tree& t() const { return *tree; }
     Kind kind(std::uint32_t node) const { return kind_of(t(), node); }
@@ -142,9 +149,10 @@ struct Flow {
     // ---- effects (rule 19) ----
 
     void add_effect(EffectKind kind_, std::string_view name, std::uint32_t node) {
-        for (const Found& e : effects)
-            if (e.kind == kind_ && e.name == name) return;
-        if (!effects.push({kind_, name, node})) c.oom = true;
+        const std::uint64_t hash = hash_of(name, static_cast<std::uint64_t>(kind_));
+        if (effect_index.any(hash, [&](std::uint32_t i) { return effects[i].kind == kind_ && effects[i].name == name; })) return;
+        if (!effects.push({kind_, name, node}) || !effect_index.add(hash, static_cast<std::uint32_t>(effects.size() - 1)))
+            c.oom = true;
     }
 
     // The component of `self` a place goes through, or an empty name.
@@ -163,6 +171,28 @@ struct Flow {
         if (!component.empty()) add_effect(EffectKind::WritesSelf, component, at);
     }
 
+    // The first arguments of a call, at most 16.
+    std::uint32_t arguments_of(std::uint32_t node, std::uint32_t (&args)[16]) const {
+        std::uint32_t count = 0;
+        const std::uint32_t list = find_child(t(), node, Kind::ArgList);
+        if (list != kNoIndex) {
+            Children children{t(), list};
+            for (std::uint32_t child; children.next(child) && count < 16;)
+                if (is_node(child)) args[count++] = node_of(child);
+        }
+        return count;
+    }
+
+    // An effect on a parameter's entity is one on `self` when `self` is passed.
+    Effect on_caller(const Decl& d, Effect e, const std::uint32_t (&args)[16], std::uint32_t count) const {
+        if (!d.header || e.param == kNoIndex) return e;
+        const bool own = e.param < count && is_self(args[e.param]);
+        const bool writes = e.kind == EffectKind::WritesAny;
+        e.kind = own ? (writes ? EffectKind::WritesSelf : EffectKind::ReadsSelf)
+                     : (writes ? EffectKind::WritesAny : EffectKind::ReadsAny);
+        return e;
+    }
+
     void call_effects(std::uint32_t node, std::uint32_t r) {
         const Decl d = m.decls[m.routines[r].decl];
         const bool flow = m.decls[m.routines[routine].decl].kind == DeclKind::Flow;
@@ -171,23 +201,10 @@ struct Flow {
             return;
         }
         std::uint32_t args[16];
-        std::uint32_t count = 0;
-        const std::uint32_t list = find_child(t(), node, Kind::ArgList);
-        if (list != kNoIndex) {
-            Children children{t(), list};
-            for (std::uint32_t child; children.next(child) && count < 16;)
-                if (is_node(child)) args[count++] = node_of(child);
-        }
+        const std::uint32_t count = arguments_of(node, args);
         bool reaches_self = false, writes_elsewhere = false;
         for (std::uint32_t i = m.routines[r].effects; i != kNoIndex; i = m.effects[i].next) {
-            Effect e = m.effects[i];
-            // an effect on a parameter's entity is one on `self` when `self` is passed
-            if (d.header && e.param != kNoIndex) {
-                const bool own = e.param < count && is_self(args[e.param]);
-                const bool writes = e.kind == EffectKind::WritesAny;
-                e.kind = own ? (writes ? EffectKind::WritesSelf : EffectKind::ReadsSelf)
-                             : (writes ? EffectKind::WritesAny : EffectKind::ReadsAny);
-            }
+            const Effect e = on_caller(d, m.effects[i], args, count);
             const bool on_self = e.kind == EffectKind::ReadsSelf || e.kind == EffectKind::WritesSelf;
             if (d.kind == DeclKind::Task) {
                 if (on_self) {
@@ -261,26 +278,76 @@ struct Flow {
         m.routines[routine].effects = head;
     }
 
-    // Whether a written path such as `self.X` or a command name covers an effect.
-    bool covers(std::uint32_t clause, const Found& e, bool reading) const {
-        Children paths{t(), clause};
-        for (std::uint32_t child; paths.next(child);) {
-            if (!is_node(child)) continue;
-            std::string_view parts[2];
-            int count = 0;
-            Children words{t(), node_of(child)};
-            for (std::uint32_t word; words.next(word);)
-                if (!is_node(word) && token_name(t(), word) != "." && count < 2) parts[count++] = token_name(t(), word);
-            if (e.kind == EffectKind::Emits) {
-                if (parts[0] == e.name) return true;
-                continue;
-            }
-            const bool self = e.kind == EffectKind::ReadsSelf || e.kind == EffectKind::WritesSelf;
-            const bool any = e.kind == EffectKind::ReadsAny || e.kind == EffectKind::WritesAny;
-            (void)reading;
-            if (parts[1] == e.name && parts[0] == (self ? "self" : any ? "any" : "host")) return true;
+    // The words of a path in an effect clause.
+    int path_words(std::uint32_t path, std::string_view (&parts)[2]) const {
+        int count = 0;
+        Children words{t(), path};
+        for (std::uint32_t word; words.next(word);) {
+            if (is_node(word) || token_name(t(), word) == ".") continue;
+            if (count < 2) parts[count] = token_name(t(), word);
+            ++count;
         }
-        return false;
+        return count;
+    }
+
+    static std::string_view scope_of(EffectKind k) {
+        switch (k) {
+            case EffectKind::ReadsSelf: case EffectKind::WritesSelf: return "self";
+            case EffectKind::ReadsAny: case EffectKind::WritesAny: return "any";
+            case EffectKind::ReadsHost: case EffectKind::WritesHost: return "host";
+            default: return {};
+        }
+    }
+
+    static std::uint64_t written_key(std::string_view scope, std::string_view name) { return hash_of(name, hash_of(scope)); }
+
+    // The paths of one clause, checked and indexed by what they name.
+    void index_clause(std::uint32_t clause, bool emits, HashIndex& named) {
+        Children paths{t(), clause};
+        for (std::uint32_t child; paths.next(child) && !c.oom;) {
+            if (!is_node(child)) continue;
+            const std::uint32_t path = node_of(child);
+            std::string_view parts[2];
+            const int count = path_words(path, parts);
+            bool known;
+            if (emits) {
+                const std::uint32_t decl = c.find_decl(parts[0], file);
+                const std::uint32_t any_decl = decl != kNoIndex ? decl : hidden_decl(parts[0]);
+                known = count == 1 && any_decl != kNoIndex &&
+                        (m.decls[any_decl].kind == DeclKind::Command || m.decls[any_decl].kind == DeclKind::Task);
+                parts[1] = parts[0], parts[0] = {};
+            } else {
+                // a resource has no declaration; a component does, in any loaded section
+                const std::uint32_t decl = parts[0] == "host" ? kNoIndex : hidden_decl(parts[1]);
+                known = count == 2 && (parts[0] == "host" || ((parts[0] == "self" || parts[0] == "any") && decl != kNoIndex &&
+                                                              m.decls[decl].kind == DeclKind::Component));
+            }
+            if (!known)
+                error("E0203", place(path), {emits ? "no command or task has this name" : "an effect names `self.X`, `any.X` or `host.R`"},
+                      {}, "name what exists");
+            if (!named.add(written_key(parts[0], parts[1]), path)) c.oom = true;
+        }
+    }
+
+    // A declaration of this name, seen or not.
+    std::uint32_t hidden_decl(std::string_view name) const {
+        std::uint32_t hidden = kNoIndex;
+        const std::uint32_t found = c.find_decl(name, file, &hidden);
+        return found != kNoIndex ? found : hidden;
+    }
+
+    bool covers(const HashIndex& named, const Found& e) const {
+        const std::string_view scope = scope_of(e.kind);
+        return named.any(written_key(scope, e.name), [&](std::uint32_t path) {
+            std::string_view parts[2];
+            const int count = path_words(path, parts);
+            return scope.empty() ? count == 1 && parts[0] == e.name : count == 2 && parts[0] == scope && parts[1] == e.name;
+        });
+    }
+
+    static EffectKind writing(EffectKind read) {
+        return read == EffectKind::ReadsSelf ? EffectKind::WritesSelf
+               : read == EffectKind::ReadsAny ? EffectKind::WritesAny : EffectKind::WritesHost;
     }
 
     // A written clause must cover what is inferred.
@@ -294,6 +361,10 @@ struct Flow {
             else if (find_token(t(), clause, "writes") != kNoIndex) writes = clause;
             else emits = clause;
         }
+        HashIndex named[3] = {HashIndex(m.allocator), HashIndex(m.allocator), HashIndex(m.allocator)};
+        if (reads != kNoIndex) index_clause(reads, false, named[0]);
+        if (writes != kNoIndex) index_clause(writes, false, named[1]);
+        if (emits != kNoIndex) index_clause(emits, true, named[2]);
         std::uint32_t failing = kNoIndex;
         int incomplete = 0;
         Text added(m.allocator);
@@ -308,13 +379,14 @@ struct Flow {
                 const bool read = e.kind == EffectKind::ReadsSelf || e.kind == EffectKind::ReadsAny || e.kind == EffectKind::ReadsHost;
                 const bool write = e.kind == EffectKind::WritesSelf || e.kind == EffectKind::WritesAny || e.kind == EffectKind::WritesHost;
                 if (which == 0 ? !read : which == 1 ? !write : e.kind != EffectKind::Emits) continue;
-                if (covers(clause, e, read)) continue;
-                // writing includes reading
-                if (read && writes != kNoIndex) {
-                    Found as_write = e;
-                    as_write.kind = e.kind == EffectKind::ReadsSelf ? EffectKind::WritesSelf
-                                    : e.kind == EffectKind::ReadsAny ? EffectKind::WritesAny : EffectKind::WritesHost;
-                    if (covers(writes, as_write, false)) continue;
+                if (covers(named[which], e)) continue;
+                // writing includes reading, whether the writes are written down or inferred
+                if (read) {
+                    const Found as_write{writing(e.kind), e.name, e.node};
+                    const std::uint64_t hash = hash_of(e.name, static_cast<std::uint64_t>(as_write.kind));
+                    const bool inferred = effect_index.any(
+                        hash, [&](std::uint32_t i) { return effects[i].kind == as_write.kind && effects[i].name == e.name; });
+                    if (writes != kNoIndex ? covers(named[1], as_write) : inferred) continue;
                 }
                 if (!missing.empty()) list.put(", ");
                 if (e.kind != EffectKind::Emits)
@@ -504,10 +576,15 @@ struct Flow {
                 if (base != kNoIndex) add_write(out, base, node, arm_start);
             }
             const std::uint32_t r = callee(node);
-            if (r != kNoIndex && m.decls[m.routines[r].decl].kind != DeclKind::Command)
-                for (std::uint32_t i = m.routines[r].effects; i != kNoIndex; i = m.effects[i].next)
-                    if (m.effects[i].kind == EffectKind::WritesSelf && !out.push({kNoIndex, m.effects[i].name, {}, 0, node}))
-                        c.oom = true;
+            if (r != kNoIndex && m.decls[m.routines[r].decl].kind != DeclKind::Command) {
+                const Decl d = m.decls[m.routines[r].decl];
+                std::uint32_t args[16];
+                const std::uint32_t count = arguments_of(node, args);
+                for (std::uint32_t i = m.routines[r].effects; i != kNoIndex; i = m.effects[i].next) {
+                    const Effect e = on_caller(d, m.effects[i], args, count);
+                    if (e.kind == EffectKind::WritesSelf && !out.push({kNoIndex, e.name, {}, 0, node})) c.oom = true;
+                }
+            }
         }
         for (std::uint32_t child : t().children_of(node))
             if (is_node(child)) writes_of(node_of(child), arm_start, out);
@@ -516,21 +593,34 @@ struct Flow {
     void arm_conflicts(std::uint32_t node) {
         const std::uint32_t list = find_child(t(), node, Kind::ArmList);
         if (list == kNoIndex) return;
-        Vec<Path> before(m.allocator);
+        Vec<Path> before(m.allocator);  // distinct paths of the arms above
+        HashIndex roots(m.allocator);
+        const auto root_of = [](const Path& p) { return hash_of(p.component, p.local); };
+        const auto same = [](const Path& a, const Path& b) {
+            return a.local == b.local && a.component == b.component && a.depth == b.depth && conflicts(a, b);
+        };
         Children children{t(), list};
-        for (std::uint32_t child; children.next(child);) {
+        for (std::uint32_t child; children.next(child) && !c.oom;) {
             if (!is_node(child)) continue;
             Vec<Path> mine(m.allocator);
             writes_of(node_of(child), node_range(t(), node_of(child)).start, mine);
-            for (const Path& a : mine)
-                for (const Path& b : before)
-                    if (conflicts(a, b)) {
-                        const std::string_view what = a.local != kNoIndex ? m.locals[a.local].name : a.component;
-                        error("E0603", place(a.node), {"two arms write `", what, "`"}, {}, "let one arm write it",
-                              place(b.node));
-                        return;
-                    }
-            if (!before.append(mine.data(), mine.size())) c.oom = true;
+            for (const Path& a : mine) {
+                std::uint32_t other = kNoIndex;
+                roots.any(root_of(a), [&](std::uint32_t i) {
+                    if (!conflicts(a, before[i])) return false;
+                    other = i;
+                    return true;
+                });
+                if (other == kNoIndex) continue;
+                const std::string_view what = a.local != kNoIndex ? m.locals[a.local].name : a.component;
+                error("E0603", place(a.node), {"two arms write `", what, "`"}, {}, "let one arm write it",
+                      place(before[other].node));
+                return;
+            }
+            for (const Path& a : mine) {
+                if (roots.any(root_of(a), [&](std::uint32_t i) { return same(a, before[i]); })) continue;
+                if (!before.push(a) || !roots.add(root_of(a), static_cast<std::uint32_t>(before.size() - 1))) c.oom = true;
+            }
         }
     }
 
@@ -542,19 +632,24 @@ struct Flow {
 
     // ---- checkpoints (rule 17) ----
 
-    void collect_checkpoint_uses(std::uint32_t node, const Vec<std::uint32_t>& checkpoints) {
+    struct Checkpoint {
+        std::uint32_t at, node;
+    };
+
+    // `checkpoints` are in source order.
+    void collect_checkpoint_uses(std::uint32_t node, const Vec<Checkpoint>& checkpoints) {
         const Kind k = kind(node);
         if (k == Kind::NameExpr) {
             const Symbol s = symbol(node);
-            if (s.kind == SymbolKind::Local && !m.locals[s.index].is_param) {
-                const std::uint32_t used = node_range(t(), node).start;
-                for (std::uint32_t at : checkpoints) {
-                    const std::uint32_t where = node_range(t(), at).start;
-                    if (m.locals[s.index].start < where && used > where && reported_local[s.index - first_local()] == 0) {
-                        reported_local[s.index - first_local()] = 1;
-                        error("E0606", place(node), {"`", m.locals[s.index].name, "` does not survive the `checkpoint` before this"},
-                              {}, "keep it in `state`, or declare it after the checkpoint", place(at));
-                    }
+            if (s.kind == SymbolKind::Local && !m.locals[s.index].is_param && reported_local[s.index - first_local()] == 0) {
+                // the first checkpoint after the declaration decides
+                const Checkpoint* first = std::upper_bound(
+                    checkpoints.begin(), checkpoints.end(), m.locals[s.index].start,
+                    [](std::uint32_t start, const Checkpoint& checkpoint) { return start < checkpoint.at; });
+                if (first != checkpoints.end() && node_range(t(), node).start > first->at) {
+                    reported_local[s.index - first_local()] = 1;
+                    error("E0606", place(node), {"`", m.locals[s.index].name, "` does not survive the `checkpoint` before this"},
+                          {}, "keep it in `state`, or declare it after the checkpoint", place(first->node));
                 }
             }
         } else if (k == Kind::CallExpr) {
@@ -570,22 +665,27 @@ struct Flow {
     std::uint32_t first_local() const { return m.routines[routine].first_local; }
 
     void checkpoints(std::uint32_t body) {
-        Vec<std::uint32_t> seen(m.allocator);
+        Vec<Checkpoint> seen(m.allocator);
+        HashIndex names(m.allocator);
         std::uint32_t hold = kNoIndex;
         Children statements{t(), body};
-        for (std::uint32_t child; statements.next(child);) {
+        for (std::uint32_t child; statements.next(child) && !c.oom;) {
             if (!is_node(child)) continue;
             const std::uint32_t node = node_of(child);
             if (kind(node) == Kind::HoldStmt) hold = node;
             if (kind(node) != Kind::CheckpointStmt) continue;
-            for (std::uint32_t other : seen)
-                if (name_of(t(), other) == name_of(t(), node))
-                    error("E0606", place(node), {"checkpoint `", name_of(t(), node), "` is named twice"}, {}, "rename one",
-                          place(other));
+            const std::string_view name = name_of(t(), node);
+            names.any(hash_of(name), [&](std::uint32_t i) {
+                if (name_of(t(), seen[i].node) != name) return false;
+                error("E0606", place(node), {"checkpoint `", name, "` is named twice"}, {}, "rename one", place(seen[i].node));
+                return true;
+            });
             if (hold != kNoIndex)
                 error("E0606", place(node), {"a `hold` cannot span a `checkpoint`"}, {}, "hold after the checkpoint, or in a block",
                       place(hold));
-            if (!seen.push(node)) c.oom = true;
+            if (!seen.push({node_range(t(), node).start, node}) ||
+                !names.add(hash_of(name), static_cast<std::uint32_t>(seen.size() - 1)))
+                c.oom = true;
         }
         collect_checkpoint_uses(body, seen);
     }
@@ -620,9 +720,10 @@ struct Flow {
     }
 
     void keep(std::uint32_t node, const Live& live, std::uint32_t extra) {
-        std::uint64_t bytes = 0;
-        for (std::uint32_t i = 0; i < local_count(); ++i) {
-            if (!live.has(i)) continue;
+        std::uint64_t bytes = held;
+        for (std::size_t word = 0; word < live.words.size(); ++word)
+        for (std::uint64_t left = live.words[word]; left != 0; left &= left - 1) {
+            const auto i = static_cast<std::uint32_t>(word * 64 + static_cast<std::size_t>(std::countr_zero(left)));
             const Local& local = m.locals[first_local() + i];
             std::uint32_t size = kStateBytes, align = 1;
             if (!local.is_state && !c.layout(local.type, size, align)) size = 0;
@@ -637,6 +738,7 @@ struct Flow {
         }
         bytes += std::uint64_t{extra} + kWaitPointBytes;
         const std::uint32_t capped = bytes > 0x4000'0000u ? 0x4000'0000u : static_cast<std::uint32_t>(bytes);
+        if (cost[node] == 0 && !touched.push(node)) c.oom = true;
         if (capped > cost[node]) cost[node] = capped;
     }
 
@@ -762,6 +864,7 @@ struct Flow {
         const Symbol variable = is_for ? symbol(node) : Symbol{SymbolKind::None, 0, 0};
         if (loop_slot[node] == kNoIndex) {
             loop_slot[node] = static_cast<std::uint32_t>(loop_words.size());
+            if (!touched.push(node)) c.oom = true;
             for (std::size_t i = 0; i < after.words.size(); ++i)
                 if (!loop_words.push(0)) c.oom = true;
         }
@@ -771,7 +874,16 @@ struct Flow {
         for (std::size_t i = 0; i < top.words.size(); ++i) top.words[i] = loop_words[slot + i];
         if (k != Kind::LoopStmt) top.unite(after);
         Live next(top, c.oom);
+        std::uint64_t temporary = 0;
+        if (is_for && head != kNoIndex && !names_storage(head)) {
+            std::uint32_t size = 0, align = 1;
+            if (c.layout(type_of(head), size, align) && c.kind(type_of(head)) == TypeKind::FixedList) temporary = size;
+            if (temporary != 0 && !c.storable(type_of(head)) && body != kNoIndex && waits_inside(body))
+                error("E0502", place(head), {"this list cannot be kept across a wait"}, {}, "walk a list of fixed data");
+        }
+        held += temporary;
         if (body != kNoIndex) backward(body, next, Exits{&after, &top});
+        held -= temporary;
         if (variable.kind == SymbolKind::Local) next.remove(local_bit(variable.index));
         if (head != kNoIndex) {
             if (is_for) use(head, next);  // the list is kept for the whole loop
@@ -788,6 +900,15 @@ struct Flow {
                 error("E0502", place(head), {"a `List` cannot be walked across a wait"}, {}, "copy it into a `List<T, N>`");
             backward(head, live, exits);
         }
+    }
+
+    // A local, or a field of one: what already has its place in the frame or in a `state`.
+    bool names_storage(std::uint32_t node) const {
+        const Kind k = kind(node);
+        if (k == Kind::NameExpr) return symbol(node).kind == SymbolKind::Local;
+        if (k != Kind::ParenExpr && k != Kind::FieldExpr && k != Kind::IndexExpr) return false;
+        const std::uint32_t base = node_child(t(), node);
+        return base != kNoIndex && names_storage(base);
     }
 
     bool waits_inside(std::uint32_t node) const {
@@ -850,15 +971,24 @@ struct Flow {
         if (list != kNoIndex) {
             Children children{t(), list};
             const char* separator = ": ";
-            for (std::uint32_t child; children.next(child);) {
+            int shown = 0;
+            for (std::uint32_t child; shown < 8 && children.next(child);) {
                 if (!is_node(child)) continue;
                 out.put(separator), out.put("arm `"), out.put(name_of(t(), node_of(child))), out.put("` "),
                     out.number(frame(node_of(child)));
                 separator = ", ";
+                ++shown;
             }
         }
         if (out.failed) c.oom = true;
         error("E0802", c.name_place(d), {view(message)}, {}, "keep less across a wait, or split the script");
+    }
+
+    void inherit_loops(std::uint32_t node) {
+        const std::uint32_t r = callee(node);
+        if (r != kNoIndex && m.routines[r].has_loop) m.routines[routine].has_loop = true;
+        for (std::uint32_t child : t().children_of(node))
+            if (is_node(child)) inherit_loops(node_of(child));
     }
 
     // ---- one routine ----
@@ -872,14 +1002,19 @@ struct Flow {
         script = d.kind == DeclKind::Behavior || d.kind == DeclKind::Flow;
         const std::uint32_t body = find_child(t(), d.node, Kind::Block);
         effects.clear();
-        cost.clear();
+        effect_index.truncate(0);
+        for (std::uint32_t node : touched) cost[node] = 0, loop_slot[node] = kNoIndex;
+        touched.clear();
+        loop_words.clear();
+        held = 0;
         reported_local.clear();
-        for (std::size_t i = 0; i < t().nodes.size(); ++i)
-            if (!cost.push(0)) c.oom = true;
+        while (cost.size() < t().nodes.size() && !c.oom)
+            if (!cost.push(0) || !loop_slot.push(kNoIndex)) c.oom = true;
         for (std::uint32_t i = 0; i < local_count(); ++i)
             if (!reported_local.push(0)) c.oom = true;
         if (c.oom || body == kNoIndex) return;
 
+        inherit_loops(body);
         if (d.kind == DeclKind::System) {
             for (std::uint32_t i = 0; i < d.member_count; ++i) {
                 const Member& p = m.members[d.first_member + i];
@@ -889,7 +1024,11 @@ struct Flow {
             system_reads(body);
         }
         gather(body);
-        if (script || d.kind == DeclKind::Fn) check_written(d.node);
+        Children clauses{t(), d.node};
+        for (std::uint32_t child; clauses.next(child);)
+            if (is_node(child) && (kind(node_of(child)) == Kind::RequiresClause || kind(node_of(child)) == Kind::EnsuresClause))
+                gather(node_of(child));
+        check_written(d.node);
         store_effects();
 
         const std::uint8_t mask = quiet(body);
@@ -898,10 +1037,6 @@ struct Flow {
             all_arm_conflicts(body);
             checkpoints(body);
             for (std::uint32_t i = 0; i < local_count(); ++i) reported_local[i] = 0;
-            loop_slot.clear();
-            loop_words.clear();
-            for (std::size_t i = 0; i < t().nodes.size(); ++i)
-                if (!loop_slot.push(kNoIndex)) c.oom = true;
             do {
                 grew = false;
                 Live live(m.allocator, local_count(), c.oom);
@@ -927,7 +1062,24 @@ struct Flow {
                 error("E0703", place(node), {"a system that writes `", m.decls[s.index].name, "` may not read it on another entity"},
                       {}, "keep what you need in another component");
         }
+        if (kind(node) == Kind::CallExpr && s.kind == SymbolKind::Builtin &&
+            (s.index == static_cast<std::uint32_t>(Builtin::Near) || s.index == static_cast<std::uint32_t>(Builtin::All))) {
+            std::uint32_t args[16];
+            const std::uint32_t count = arguments_of(node, args);
+            if (count != 0 && symbol(args[count - 1]).kind == SymbolKind::Decl && written(m.decls[symbol(args[count - 1]).index].name))
+                error("E0703", place(node), {"this reads `any.", m.decls[symbol(args[count - 1]).index].name,
+                                             "`, which the system writes"}, {}, "pass the value in instead");
+        }
         const std::uint32_t r = callee(node);
+        if (r != kNoIndex && m.decls[m.routines[r].decl].kind == DeclKind::Fn) {
+            if (m.routines[r].has_loop)
+                error("E0702", place(node), {"a system does not loop, also not through what it calls"}, {},
+                      "call a function without loops", c.name_place(m.decls[m.routines[r].decl]));
+            for (std::uint32_t i = m.routines[r].effects; i != kNoIndex; i = m.effects[i].next)
+                if (m.effects[i].kind == EffectKind::Emits)
+                    error("E0703", place(node), {"a system emits no commands, also not through what it calls"}, {},
+                          "emit from a behavior", c.name_place(m.decls[m.routines[r].decl]));
+        }
         if (r != kNoIndex)
             for (std::uint32_t i = m.routines[r].effects; i != kNoIndex; i = m.effects[i].next)
                 if (m.effects[i].kind == EffectKind::ReadsAny && written(m.effects[i].name))

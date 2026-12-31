@@ -52,10 +52,16 @@ struct Declarer {
         d.section = section;
         d.type = Checker::basic(TypeKind::Unit);
         d.routine = kNoIndex;
-        for (const Decl& other : m.decls) {
-            if (other.name != d.name || !((other.shared && d.shared) || other.file == d.file)) continue;
+        std::uint32_t twin = kNoIndex;
+        c.decl_index.any(hash_of(d.name), [&](std::uint32_t i) {
+            const Decl& other = m.decls[i];
+            if (other.name != d.name || !((other.shared && d.shared) || other.file == d.file)) return false;
+            twin = i;
+            return true;
+        });
+        if (twin != kNoIndex) {
             c.report(d.header ? "H0004" : "E0102", c.name_place(d), {"`", d.name, "` is declared twice"}, {},
-                     "give one of them another name", c.name_place(other));
+                     "give one of them another name", c.name_place(m.decls[twin]));
             return;
         }
         const auto index = static_cast<std::uint32_t>(m.decls.size());
@@ -68,7 +74,7 @@ struct Declarer {
             case DeclKind::Asset: d.type = c.intern(TypeKind::Asset, kNoIndex, kNoIndex, 0, index); break;
             default: break;
         }
-        if (!m.decls.push(d)) c.oom = true;
+        if (!m.decls.push(d) || !c.decl_index.add(hash_of(d.name), index)) c.oom = true;
     }
 
     void collect() {
@@ -126,8 +132,8 @@ struct Declarer {
         }
     }
 
-    bool member(const Member& member_) {
-        if (!m.members.push(member_)) c.oom = true;
+    bool member(std::uint32_t decl, const Member& entry) {
+        if (!c.add_member(decl, entry)) c.oom = true;
         return !c.oom;
     }
 
@@ -164,7 +170,7 @@ struct Declarer {
                     ++entry.payload_count;
                 }
             }
-            if (!member(entry)) return;
+            if (!member(index, entry)) return;
             m.decls[index].member_count = ++count;
         }
     }
@@ -196,7 +202,7 @@ struct Declarer {
                 } else if (type_node != kNoIndex) {
                     p.type = c.type_from(d.file, type_node);
                 }
-                if (!member(p)) return;
+                if (!member(index, p)) return;
                 m.decls[index].member_count = ++count;
             }
         }
@@ -290,6 +296,14 @@ struct Declarer {
         if (x.kind == TypeKind::List) return true;
         if (x.kind == TypeKind::Option || x.kind == TypeKind::FixedList) return holds_list(x.a, depth + 1);
         if (x.kind == TypeKind::Result) return holds_list(x.a, depth + 1) || holds_list(x.b, depth + 1);
+        if (x.kind == TypeKind::Enum && x.decl != kNoIndex) {
+            const Decl& d = m.decls[x.decl];
+            for (std::uint32_t i = 0; i < d.member_count; ++i) {
+                const Member& v = m.members[d.first_member + i];
+                for (std::uint32_t p = 0; p < v.payload_count; ++p)
+                    if (holds_list(m.payloads[v.first_payload + p], depth + 1)) return true;
+            }
+        }
         if (x.kind == TypeKind::Struct) {
             const Decl& d = m.decls[x.decl];
             for (std::uint32_t i = 0; i < d.member_count; ++i)
@@ -327,18 +341,120 @@ struct Declarer {
         }
     }
 
+    static bool holds_values(DeclKind k) {
+        return k == DeclKind::Struct || k == DeclKind::Enum || k == DeclKind::Component || k == DeclKind::Event;
+    }
+
+    struct Edge {
+        std::uint32_t to, next;
+    };
+
+    // The declarations whose values a value of `type` contains. A `List<T>` points elsewhere.
+    void contained(TypeId type, int depth, Vec<Edge>& edges, std::uint32_t& head) {
+        const Type x = c.type(type);
+        if (depth > 32) return;
+        if (x.kind == TypeKind::Option || x.kind == TypeKind::FixedList || x.kind == TypeKind::Result) {
+            contained(x.a, depth + 1, edges, head);
+            if (x.kind == TypeKind::Result) contained(x.b, depth + 1, edges, head);
+        } else if (x.kind == TypeKind::Struct || x.kind == TypeKind::Enum || x.kind == TypeKind::Component ||
+                   x.kind == TypeKind::Event) {
+            if (!edges.push({x.decl, head})) c.oom = true;
+            else head = static_cast<std::uint32_t>(edges.size() - 1);
+        }
+    }
+
+    // Tarjan's components with an explicit stack: each type is measured after what it contains, so no depth of
+    // nesting recurses, and only what lies on a cycle is reported.
+    void measure_types() {
+        const auto count = static_cast<std::uint32_t>(m.decls.size());
+        Vec<Edge> edges(m.allocator);
+        Vec<std::uint32_t> next(m.allocator), index(m.allocator), low(m.allocator), open(m.allocator), work(m.allocator);
+        Vec<std::uint8_t> on_stack(m.allocator), self_edge(m.allocator);
+        for (std::uint32_t i = 0; i < count && !c.oom; ++i) {
+            std::uint32_t head = kNoIndex;
+            const Decl& d = m.decls[i];
+            if (holds_values(d.kind))
+                for (std::uint32_t f = 0; f < d.member_count; ++f) {
+                    const Member& member_ = m.members[d.first_member + f];
+                    if (d.kind != DeclKind::Enum) contained(member_.type, 0, edges, head);
+                    else
+                        for (std::uint32_t p = 0; p < member_.payload_count; ++p)
+                            contained(m.payloads[member_.first_payload + p], 0, edges, head);
+                }
+            bool own = false;
+            for (std::uint32_t e = head; e != kNoIndex; e = edges[e].next) own = own || edges[e].to == i;
+            if (!next.push(head) || !index.push(0) || !low.push(0) || !on_stack.push(0) || !self_edge.push(own)) c.oom = true;
+        }
+        std::uint32_t order = 0;
+        for (std::uint32_t root = 0; root < count && !c.oom; ++root) {
+            if (!holds_values(m.decls[root].kind) || index[root] != 0) continue;
+            const auto enter = [&](std::uint32_t v) {
+                index[v] = low[v] = ++order;
+                on_stack[v] = 1;
+                if (!open.push(v) || !work.push(v)) c.oom = true;
+            };
+            enter(root);
+            while (!work.empty() && !c.oom) {
+                const std::uint32_t v = work.back();
+                const std::uint32_t e = next[v];
+                if (e != kNoIndex) {
+                    next[v] = edges[e].next;
+                    const std::uint32_t to = edges[e].to;
+                    if (index[to] == 0) enter(to);
+                    else if (on_stack[to] != 0 && index[to] < low[v]) low[v] = index[to];
+                    continue;
+                }
+                work.pop();
+                if (!work.empty() && low[v] < low[work.back()]) low[work.back()] = low[v];
+                if (low[v] != index[v]) continue;
+                std::size_t first = open.size();
+                while (first > 0 && open[--first] != v) {}
+                finish_component(open, first, open.size() - first > 1 || self_edge[v] != 0);
+                for (std::size_t i = first; i < open.size(); ++i) on_stack[open[i]] = 0;
+                open.truncate(first);
+            }
+        }
+    }
+
+    void finish_component(const Vec<std::uint32_t>& open, std::size_t first, bool cycle) {
+        if (!cycle) {
+            const Decl d = m.decls[open[first]];
+            std::uint32_t size = 0, align = 1;
+            c.layout(d.type, size, align);
+            c.storable(d.type);
+            holds_list(d.type);
+            return;
+        }
+        std::uint32_t lowest = open[first];
+        for (std::size_t i = first; i < open.size(); ++i) {
+            if (open[i] < lowest) lowest = open[i];
+            const TypeId type = m.decls[open[i]].type;
+            if (Checker::TypeFacts* facts = c.facts_of(type)) facts->layout_state = 3, facts->storable_state = 2;
+        }
+        const Decl& d = m.decls[lowest];
+        c.report("E0206", c.name_place(d), {"`", d.name, "` contains itself"}, {}, "hold an EntityId or an index instead");
+    }
+
     void rules() {
+        measure_types();
         for (std::uint32_t i = 0; i < m.decls.size() && !c.oom; ++i) {
             const Decl& d = m.decls[i];
             c.check_annotations(d.file, d.node);
-            if (d.kind == DeclKind::Struct || d.kind == DeclKind::Enum || d.kind == DeclKind::State ||
-                d.kind == DeclKind::Component) {
-                std::uint32_t size = 0, align = 1;
-                if (!c.layout(d.type, size, align)) {
-                    c.report("E0206", c.name_place(d), {"`", d.name, "` contains itself"}, {}, "hold an EntityId or an index instead");
-                    continue;
+            // a `state` is handed on whole: only a parameter has one
+            if (d.kind == DeclKind::Struct || d.kind == DeclKind::Enum) {
+                for (std::uint32_t f = 0; f < d.member_count; ++f) {
+                    const Member& member_ = m.members[d.first_member + f];
+                    bool state = d.kind == DeclKind::Struct && c.kind(member_.type) == TypeKind::State;
+                    for (std::uint32_t p = 0; d.kind == DeclKind::Enum && p < member_.payload_count; ++p)
+                        state = state || c.kind(m.payloads[member_.first_payload + p]) == TypeKind::State;
+                    if (state)
+                        c.report("E0501", c.place(member_.file, member_.node), {"a `state` is never copied"}, {},
+                                 "hold an EntityId or the fields you need");
                 }
             }
+            if (d.kind >= DeclKind::Fn && c.kind(d.type) == TypeKind::State)
+                c.report("E0501", c.name_place(d), {"`", d.name, "` cannot give back a `state`"}, {},
+                         "change it through a `mut` parameter");
             if (d.kind == DeclKind::State || d.kind == DeclKind::Component) {
                 for (std::uint32_t f = 0; f < d.member_count; ++f) {
                     const Member& field = m.members[d.first_member + f];
@@ -366,24 +482,67 @@ struct Declarer {
 
 std::uint32_t Checker::find_decl(std::string_view name, std::uint32_t from_file, std::uint32_t* hidden) const {
     const CheckedFile& from = *m.files[from_file];
-    for (std::uint32_t i = 0; i < m.decls.size(); ++i) {
+    std::uint32_t found = kNoIndex;
+    decl_index.any(hash_of(name), [&](std::uint32_t i) {
         const Decl& d = m.decls[i];
-        if (d.name != name) continue;
+        if (d.name != name) return false;
         bool visible = d.shared || d.file == from_file;
         if (visible && d.header && !from.header) {
             visible = false;
             for (std::string_view used : from.uses) visible = visible || used == d.section;
         }
-        if (visible) return i;
-        if (hidden != nullptr) *hidden = i;
-    }
-    return kNoIndex;
+        if (!visible) {
+            if (hidden != nullptr) *hidden = i;
+            return false;
+        }
+        // what the file declares itself comes before anything it can also see
+        if (found == kNoIndex || d.file == from_file || (i < found && m.decls[found].file != from_file)) found = i;
+        return false;
+    });
+    return found;
 }
 
 std::uint32_t Checker::find_member(const Decl& d, std::string_view name) const {
-    for (std::uint32_t i = 0; i < d.member_count; ++i)
-        if (m.members[d.first_member + i].name == name) return d.first_member + i;
-    return kNoIndex;
+    std::uint32_t found = kNoIndex;
+    member_index.any(hash_of(name, d.first_member), [&](std::uint32_t i) {
+        if (i < d.first_member || i - d.first_member >= d.member_count || m.members[i].name != name) return false;
+        found = i;
+        return false;  // the first declared wins
+    });
+    return found;
+}
+
+bool Checker::add_member(std::uint32_t decl, const Member& member) {
+    return m.members.push(member) && member_index.add(hash_of(member.name, m.decls[decl].first_member),
+                                                      static_cast<std::uint32_t>(m.members.size() - 1));
+}
+
+bool Checker::first_time(std::uint64_t cause) {
+    bool seen = false;
+    error_index.any(cause, [&](std::uint32_t i) { return seen = i == kNoIndex - 1; });
+    if (seen) return false;
+    if (!error_index.add(cause, kNoIndex - 1)) oom = true;
+    return true;
+}
+
+void Checker::report_missing_use(std::uint32_t file, Range at, std::uint32_t decl) {
+    const Decl d = m.decls[decl];
+    if (!first_time(hash_of(d.section, 0x1'0000'0000ull + file))) return;
+    Text added(m.allocator);
+    TextOut out{added};
+    Fix fix;
+    const Tree& t = m.files[file]->tree;
+    const std::uint32_t use = find_child(t, t.root, Kind::UseItem);
+    if (use != kNoIndex) {
+        const Range u = node_range(t, use);
+        out.put(", "), out.put(d.section);
+        fix = {u.end, u.end, view(added), "certain"};
+    } else {
+        out.put("use "), out.put(d.section), out.put('\n');
+        fix = {0, 0, view(added), "certain"};
+    }
+    if (out.failed) oom = true;
+    report("E0103", {file, at.start, at.end}, {"`", d.name, "` needs `use ", d.section, "`"}, fix, nullptr, name_place(d));
 }
 
 TypeId Checker::type_from(std::uint32_t file, std::uint32_t type_node) {
@@ -409,6 +568,15 @@ TypeId Checker::type_from(std::uint32_t file, std::uint32_t type_node) {
         }
     }
     const Place at = place(file, type_node);
+    if (find_token(t, type_node, "::") != kNoIndex) {
+        report("E0201", at, {"a type has a single name"}, {}, "drop the `::` part");
+        return basic(TypeKind::Error);
+    }
+    for (std::uint32_t i = 0; i < types && i < 2; ++i)
+        if (kind(inner[i]) == TypeKind::State) {
+            report("E0501", at, {"a `state` is never copied"}, {}, "pass the state itself as a parameter");
+            return basic(TypeKind::Error);
+        }
     const auto arity = [&](bool ok, std::string_view shape) {
         if (!ok) report("E0204", at, {"write ", shape}, {}, "give the type arguments this type takes");
         return ok;
@@ -442,9 +610,8 @@ TypeId Checker::type_from(std::uint32_t file, std::uint32_t type_node) {
     }
     const Range r = token_range(t, name_at);
     if (found == kNoIndex && hidden != kNoIndex && m.decls[hidden].header)
-        report("E0103", {file, r.start, r.end}, {"`", name, "` needs `use ", m.decls[hidden].section, "`"}, {},
-               "add the section to `use`");
-    else if (name != "enum")
+        report_missing_use(file, {r.start, r.end}, hidden);
+    else if (name != "enum" && first_time(hash_of(name, 0x2'0000'0000ull + file)))
         report("E0201", {file, r.start, r.end}, {"unknown type `", name, "`"}, {}, "declare it or name a built-in type");
     return basic(TypeKind::Error);
 }
