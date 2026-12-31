@@ -1,8 +1,10 @@
 // The checker against the scripts in tests/rules and tests/review-cases and the Part C examples.
 #include <algorithm>
+#include <array>
 #include <chrono>
 #include <filesystem>
 #include <system_error>
+#include <unordered_map>
 
 #include "harness.hpp"
 #include "stone/check.hpp"
@@ -337,4 +339,47 @@ STONE_TEST(checker, hostile_input_ends_quickly) {
     chain += "state Keep { s: S20000 }\n";
     quick("long chain of structs", chain);
     CHECK(run({{"s.stone", chain, false}}).empty());
+
+    // A variant with very many payloads, matched on the last one.
+    std::string payloads = "enum W {\n    P(bool", skipped;
+    for (int i = 1; i < 4000; ++i) payloads += ", bool", skipped += "_, ";
+    payloads += ")\n    Q\n}\nfn f(v: W) -> u32 {\n    match v {\n        W::P(" + skipped + "true) => 1\n        W::P(" + skipped +
+                "false) => 2\n        W::Q => 3\n    }\n}\n";
+    quick("wide variant", payloads);
+    CHECK(run({{"s.stone", payloads, false}}).empty());
+
+    // Names chosen to share the low bits of an unseeded FNV-1a hash: at each place two blocks that lead to the same
+    // low bits, so every combination of them collides.
+    const auto low = [](std::uint64_t h, std::string_view text) {
+        for (char ch : text) h = (h ^ static_cast<unsigned char>(ch)) * 0x100000001B3ull;
+        return h;
+    };
+    std::vector<std::array<std::string, 2>> blocks;
+    std::uint64_t state = low(0xCBF29CE484222325ull, "c");
+    for (int place = 0; place < 16; ++place) {
+        std::unordered_map<std::uint64_t, std::string> seen;
+        for (std::uint32_t n = 0;; ++n) {
+            std::string block;
+            for (std::uint32_t v = n, i = 0; i < 4; ++i, v /= 26) block += static_cast<char>('a' + v % 26);
+            const auto [at, fresh] = seen.emplace(low(state, block) & 0x3FFFF, block);
+            if (fresh) continue;
+            blocks.push_back({at->second, block});
+            state = low(state, block);
+            break;
+        }
+    }
+    std::string colliding;
+    for (std::uint32_t n = 0; n < 65'536; ++n) {
+        std::string name = "c";
+        for (std::size_t i = 0; i < blocks.size(); ++i) name += blocks[i][(n >> i) & 1];
+        colliding += "fn " + name + "() {}\n";
+    }
+    quick("colliding names", colliding);
+
+    std::string writes = "state S {\n";
+    for (int i = 0; i < 30'000; ++i) writes += "    f" + std::to_string(i) + ": u32 = 0\n";
+    writes += "}\nbehavior b(mut w: S) {\n    sync {\n";
+    for (int i = 0; i < 30'000; ++i)
+        writes += "        a" + std::to_string(i) + " => w.f" + std::to_string(i) + " = 1\n";
+    quick("many arms on one state", writes + "    }\n}\n");
 }

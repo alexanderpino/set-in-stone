@@ -1,6 +1,7 @@
 // Shared by the checker's translation units.
 #pragma once
 
+#include <chrono>
 #include <initializer_list>
 
 #include "stone/check.hpp"
@@ -104,13 +105,25 @@ inline std::uint64_t hash_of(std::string_view text, std::uint64_t seed = 0) {
     return h;
 }
 
+// Spreads a hash over all its bits (splitmix64).
+inline std::uint64_t mixed(std::uint64_t h) {
+    h = (h ^ (h >> 30)) * 0xBF58476D1CE4E5B9ull;
+    h = (h ^ (h >> 27)) * 0x94D049BB133111EBull;
+    return h ^ (h >> 31);
+}
+
 // A multimap from a hash to indexes, newest first. Only the latest entries can be taken out again.
 class HashIndex {
 public:
-    explicit HashIndex(Allocator allocator) : heads_(allocator), entries_(allocator) {}
+    // The seed differs per run and only picks buckets, so names made to share one cannot be chosen beforehand;
+    // what a lookup finds, and in which order, does not depend on it.
+    explicit HashIndex(Allocator allocator)
+        : heads_(allocator), entries_(allocator),
+          seed_(mixed(static_cast<std::uint64_t>(reinterpret_cast<std::uintptr_t>(this)) ^
+                      static_cast<std::uint64_t>(std::chrono::steady_clock::now().time_since_epoch().count()))) {}
     [[nodiscard]] bool add(std::uint64_t hash, std::uint32_t value) {
         if (entries_.size() >= heads_.size() && !grow()) return false;
-        const std::size_t bucket = hash & (heads_.size() - 1);
+        const std::size_t bucket = bucket_of(hash);
         if (!entries_.push({hash, value, heads_[bucket]})) return false;
         heads_[bucket] = static_cast<std::uint32_t>(entries_.size() - 1);
         return true;
@@ -119,14 +132,14 @@ public:
     template <class Visit>
     bool any(std::uint64_t hash, Visit visit) const {
         if (heads_.empty()) return false;
-        for (std::uint32_t i = heads_[hash & (heads_.size() - 1)]; i != kNoIndex; i = entries_[i].next)
+        for (std::uint32_t i = heads_[bucket_of(hash)]; i != kNoIndex; i = entries_[i].next)
             if (entries_[i].hash == hash && visit(entries_[i].value)) return true;
         return false;
     }
     std::size_t size() const { return entries_.size(); }
     void truncate(std::size_t count) {
         while (entries_.size() > count) {
-            heads_[entries_.back().hash & (heads_.size() - 1)] = entries_.back().next;
+            heads_[bucket_of(entries_.back().hash)] = entries_.back().next;
             entries_.pop();
         }
     }
@@ -136,6 +149,7 @@ private:
         std::uint64_t hash;
         std::uint32_t value, next;
     };
+    std::size_t bucket_of(std::uint64_t hash) const { return mixed(hash ^ seed_) & (heads_.size() - 1); }
     bool grow() {
         const std::size_t wanted = heads_.empty() ? 64 : heads_.size() * 2;
         if (!heads_.reserve(wanted)) return false;  // the old table stays usable
@@ -143,7 +157,7 @@ private:
         for (std::size_t i = 0; i < wanted; ++i)
             if (!heads_.push(kNoIndex)) return false;
         for (std::size_t i = 0; i < entries_.size(); ++i) {
-            const std::size_t bucket = entries_[i].hash & (wanted - 1);
+            const std::size_t bucket = bucket_of(entries_[i].hash);
             entries_[i].next = heads_[bucket];
             heads_[bucket] = static_cast<std::uint32_t>(i);
         }
@@ -151,6 +165,7 @@ private:
     }
     Vec<std::uint32_t> heads_;
     Vec<Entry> entries_;
+    std::uint64_t seed_;
 };
 
 // ---- builtins ----
@@ -234,6 +249,8 @@ struct Checker {
     [[nodiscard]] bool add_member(std::uint32_t decl, const Member& member);
     std::uint32_t find_decl(std::string_view name, std::uint32_t from_file, std::uint32_t* hidden = nullptr) const;
     std::uint32_t find_member(const Decl& d, std::string_view name) const;
+    // How many `Option`, `Result` and `List` a written type wraps in one another.
+    int nesting(TypeId t) const;
     // `variables` binds the type names of `enum E` parameters.
     TypeId type_from(std::uint32_t file, std::uint32_t type_node);
     void check_annotations(std::uint32_t file, std::uint32_t node);

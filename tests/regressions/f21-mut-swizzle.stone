@@ -1,0 +1,9 @@
+// expect: E0302
+use t
+fn bump(mut v: Vec2) {
+    v.x += 1.0
+}
+fn f(v: Vec3) {
+    let mut w = v
+    bump(w.xy)
+}

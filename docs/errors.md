@@ -27,6 +27,7 @@ spec, `B` from Part B.
 | E0208 | the type cannot be told | |
 | E0209 | the pattern does not fit the value | 2 |
 | E0210 | a literal does not fit its type | |
+| E0211 | a type is wrapped in too many `Option`, `Result` or `List` | |
 | E0301 | writing a binding that is not `mut` | 3 |
 | E0302 | `mut` missing or extra at a call | 3 |
 | E0303 | a `mut` argument overlaps another argument | 3 |

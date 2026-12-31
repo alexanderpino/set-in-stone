@@ -1,0 +1,5 @@
+// expect: E0207
+use t
+fn f(y: u32) -> bool {
+    y == -1
+}

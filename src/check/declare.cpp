@@ -545,6 +545,14 @@ void Checker::report_missing_use(std::uint32_t file, Range at, std::uint32_t dec
     report("E0103", {file, at.start, at.end}, {"`", d.name, "` needs `use ", d.section, "`"}, fix, nullptr, name_place(d));
 }
 
+int Checker::nesting(TypeId t) const {
+    const Type x = m.types[t];
+    if (x.kind != TypeKind::Option && x.kind != TypeKind::Result && x.kind != TypeKind::List && x.kind != TypeKind::FixedList)
+        return 0;
+    const int a = nesting(x.a), b = x.kind == TypeKind::Result ? nesting(x.b) : 0;
+    return 1 + (a > b ? a : b);
+}
+
 TypeId Checker::type_from(std::uint32_t file, std::uint32_t type_node) {
     const Tree& t = m.files[file]->tree;
     const std::uint32_t name_at = name_token(t, type_node);
@@ -576,6 +584,14 @@ TypeId Checker::type_from(std::uint32_t file, std::uint32_t type_node) {
         if (kind(inner[i]) == TypeKind::State) {
             report("E0501", at, {"a `state` is never copied"}, {}, "pass the state itself as a parameter");
             return basic(TypeKind::Error);
+        }
+    // within the depth that sizes and cycles are followed to
+    constexpr int kMaxWrapped = 16;
+    for (std::uint32_t i = 0; i < types && i < 2; ++i)
+        if (nesting(inner[i]) >= kMaxWrapped) {
+            if (first_time(hash_of("nesting", 0x3'0000'0000ull + file)))
+                report("E0211", at, {"this type is nested too deeply"}, {}, "name a part of it as a `struct`");
+            return inner[i];
         }
     const auto arity = [&](bool ok, std::string_view shape) {
         if (!ok) report("E0204", at, {"write ", shape}, {}, "give the type arguments this type takes");

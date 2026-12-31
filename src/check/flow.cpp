@@ -593,12 +593,8 @@ struct Flow {
     void arm_conflicts(std::uint32_t node) {
         const std::uint32_t list = find_child(t(), node, Kind::ArmList);
         if (list == kNoIndex) return;
-        Vec<Path> before(m.allocator);  // distinct paths of the arms above
-        HashIndex roots(m.allocator);
-        const auto root_of = [](const Path& p) { return hash_of(p.component, p.local); };
-        const auto same = [](const Path& a, const Path& b) {
-            return a.local == b.local && a.component == b.component && a.depth == b.depth && conflicts(a, b);
-        };
+        Vec<Path> before(m.allocator);  // the paths of the arms above
+        HashIndex whole(m.allocator), starts(m.allocator);
         Children children{t(), list};
         for (std::uint32_t child; children.next(child) && !c.oom;) {
             if (!is_node(child)) continue;
@@ -606,11 +602,18 @@ struct Flow {
             writes_of(node_of(child), node_range(t(), node_of(child)).start, mine);
             for (const Path& a : mine) {
                 std::uint32_t other = kNoIndex;
-                roots.any(root_of(a), [&](std::uint32_t i) {
+                const auto meet = [&](std::uint32_t i) {
                     if (!conflicts(a, before[i])) return false;
                     other = i;
                     return true;
-                });
+                };
+                std::uint64_t hash = hash_of(a.component, a.local);
+                for (std::uint32_t n = 0; other == kNoIndex; ++n) {
+                    whole.any(hash, meet);  // an earlier path that `a` starts with
+                    if (n == a.depth) break;
+                    hash = hash_of(a.fields[n], hash);
+                }
+                if (other == kNoIndex) starts.any(hash, meet);  // an earlier path that starts with `a`
                 if (other == kNoIndex) continue;
                 const std::string_view what = a.local != kNoIndex ? m.locals[a.local].name : a.component;
                 error("E0603", place(a.node), {"two arms write `", what, "`"}, {}, "let one arm write it",
@@ -618,8 +621,26 @@ struct Flow {
                 return;
             }
             for (const Path& a : mine) {
-                if (roots.any(root_of(a), [&](std::uint32_t i) { return same(a, before[i]); })) continue;
-                if (!before.push(a) || !roots.add(root_of(a), static_cast<std::uint32_t>(before.size() - 1))) c.oom = true;
+                std::uint64_t hash = hash_of(a.component, a.local);
+                const auto index = static_cast<std::uint32_t>(before.size());
+                bool known = false;
+                std::uint64_t full = hash;
+                for (std::uint32_t n = 0; n < a.depth; ++n) full = hash_of(a.fields[n], full);
+                whole.any(full, [&](std::uint32_t i) { return known = before[i].depth == a.depth && conflicts(a, before[i]); });
+                if (known) continue;
+                if (!before.push(a) || !whole.add(full, index)) c.oom = true;
+                for (std::uint32_t n = 0; n <= a.depth && !c.oom; ++n) {
+                    // one entry per start is enough to find a path under it
+                    const auto shares = [&](std::uint32_t i) {
+                        Path left = a, right = before[i];
+                        if (right.depth < n) return false;
+                        left.depth = right.depth = n;
+                        return conflicts(left, right);
+                    };
+                    if (!starts.any(hash, shares) && !starts.add(hash, index))
+                        c.oom = true;
+                    if (n < a.depth) hash = hash_of(a.fields[n], hash);
+                }
             }
         }
     }
@@ -1026,8 +1047,10 @@ struct Flow {
         gather(body);
         Children clauses{t(), d.node};
         for (std::uint32_t child; clauses.next(child);)
-            if (is_node(child) && (kind(node_of(child)) == Kind::RequiresClause || kind(node_of(child)) == Kind::EnsuresClause))
+            if (is_node(child) && (kind(node_of(child)) == Kind::RequiresClause || kind(node_of(child)) == Kind::EnsuresClause)) {
                 gather(node_of(child));
+                if (d.kind == DeclKind::System) system_reads(node_of(child));
+            }
         check_written(d.node);
         store_effects();
 
