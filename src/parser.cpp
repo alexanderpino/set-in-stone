@@ -186,7 +186,8 @@ struct Parser {
     void lexical() {
         const Span s = here();
         const std::string_view t = current();
-        if (t[0] == '"') error(kBadString, s.start, s.end, "this string is not closed or not valid UTF-8", nullptr, "close it on the same line");
+        if (t[0] == '"') error(kBadString, s.start, s.end, "this string is not closed, not valid UTF-8 or has an unknown escape", nullptr,
+                  "close it on the same line; the escapes are \\\" \\\\ \\n \\t");
         else if (t[0] >= '0' && t[0] <= '9') error(kBadNumber, s.start, s.end, "unknown number suffix", nullptr, "suffixes are ms, s, min and deg");
         else error(kBadCharacter, s.start, s.end, "this character is not Stone", nullptr, "remove it");
     }
@@ -999,6 +1000,14 @@ struct Parser {
         }
     }
 
+    // Whether the `{` at the next token starts with `name:`.
+    bool fields_follow() const {
+        const Look first = look(peek().index + 1);
+        if (first.index >= end || token(first.index).kind != Kind::Ident) return false;
+        const Look colon = look(first.index + 1);
+        return colon.index < end && is(colon.index, ":");
+    }
+
     void path(std::size_t mark) {
         bump();
         bool qualified = false;
@@ -1008,7 +1017,10 @@ struct Parser {
             qualified = true;
         }
         const Kind k = qualified ? Kind::PathExpr : Kind::NameExpr;
-        if (no_struct || !at("{") || !same_line()) {
+        // `Name { field:` can only be a struct literal: read it as one, so that one mistake stays one error
+        const bool misplaced = no_struct && at("{") && same_line() && fields_follow();
+        if (misplaced) unexpected(kExpected, "a struct literal here needs parentheses", {}, {}, "wrap it in `(` `)`");
+        if ((no_struct && !misplaced) || !at("{") || !same_line()) {
             finish(k, mark);
             return;
         }
