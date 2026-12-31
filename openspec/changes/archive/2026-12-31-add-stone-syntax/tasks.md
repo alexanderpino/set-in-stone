@@ -24,5 +24,5 @@
 ## 5. CLI and verification
 
 - [x] 5.1 `stonec check|fmt|cards`; verify the CLI test passes
-- [ ] 5.2 Windows MSVC ASan and Linux Clang ASan+UBSan runs of all tests, 1 million fuzz inputs; verify clean output
+- [x] 5.2 Windows MSVC ASan and Linux Clang ASan+UBSan runs of all tests, 1 million fuzz inputs; verify clean output
 - [x] 5.3 README with build and test commands; verify the commands run as written
