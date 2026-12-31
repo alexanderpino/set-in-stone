@@ -71,12 +71,14 @@ Lexeme lexeme(std::string_view s) {
     }
     if (c == '"') {
         std::size_t n = 1;
+        bool known = true;  // escapes are `\"`, `\\`, `\n` and `\t`
         while (n < s.size() && s[n] != '\n') {
             if (s[n] == '\\' && n + 1 < s.size() && s[n + 1] != '\n') {
+                known = known && std::string_view("\"\\nt").find(s[n + 1]) != std::string_view::npos;
                 n += 2;
                 continue;
             }
-            if (s[n++] == '"') return {valid_utf8(s.substr(0, n)) ? Kind::String : Kind::Unknown, n};
+            if (s[n++] == '"') return {known && valid_utf8(s.substr(0, n)) ? Kind::String : Kind::Unknown, n};
         }
         return {Kind::Unknown, n};
     }
