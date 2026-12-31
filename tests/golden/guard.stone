@@ -1,0 +1,85 @@
+use core, ai
+
+@range(1.0, 8.0) let PATROL_SPEED: f32 = 2.0
+@range(2.0, 12.0) let CHASE_SPEED: f32 = 5.5
+@range(0.5, 5.0) let ATTACK_RANGE: f32 = 1.8
+@range(10.0, 100.0) let LEASH: f32 = 40.0
+
+enum Mode { Patrol, Chase(EntityId), Search(Vec3), Return }
+
+state Guard {
+    home: Vec3
+    route: Route
+    next: u32 = 0
+    mode: Mode = Mode::Patrol
+    invariant next < route.points.len()
+}
+
+behavior fight(target: EntityId) -> Mode {
+    loop {
+        let goal = match target.Transform {
+            Some(t) => t.pos
+            None => return Mode::Patrol
+        }
+        if self.Perception.target != Some(target) {
+            return Mode::Search(self.Perception.last_seen)
+        }
+        if distance(self.Transform.pos, goal) > ATTACK_RANGE {
+            race {
+                arrive => wait move_to(goal, CHASE_SPEED)
+                repath => wait 250ms
+            }
+        } else {
+            wait play_anim("attack")
+            damage(target, 12.0)
+        }
+    }
+}
+
+behavior guard(mut st: Guard)
+    reads(self.Transform, self.Perception, any.Transform)
+    writes(self.Velocity, self.Anim)
+    emits(damage, alert_allies)
+{
+    loop {
+        match st.mode {
+            Mode::Patrol => {
+                st.mode = race {
+                    spotted => Mode::Chase(wait some self.Perception.target every 100ms)
+                    walk => loop {
+                        wait move_to(st.route.points[st.next], PATROL_SPEED)
+                        st.next = (st.next + 1) % st.route.points.len()
+                        wait 1.5s
+                    }
+                }
+            }
+            Mode::Chase(target) => {
+                sync {
+                    bark => wait play_anim("alert")
+                    squad => alert_allies(target, 15.0)
+                }
+                st.mode = race {
+                    combat => wait fight(target)
+                    leash => {
+                        wait until distance(self.Transform.pos, st.home) > LEASH every 200ms
+                        Mode::Return
+                    }
+                }
+            }
+            Mode::Search(last) => {
+                st.mode = race {
+                    found => Mode::Chase(wait some self.Perception.target every 100ms)
+                    look => {
+                        wait move_to(last, PATROL_SPEED)
+                        wait play_anim("look_around")
+                        Mode::Patrol
+                    }
+                }
+            }
+            Mode::Return => {
+                wait move_to(st.home, CHASE_SPEED)
+                st.mode = Mode::Patrol
+            }
+        }
+    }
+}
