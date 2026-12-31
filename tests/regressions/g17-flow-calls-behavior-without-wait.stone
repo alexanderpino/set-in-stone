@@ -1,0 +1,9 @@
+// expect: E0403
+use t
+behavior b() {
+    wait tick
+}
+flow f() {
+    b()
+    wait tick
+}

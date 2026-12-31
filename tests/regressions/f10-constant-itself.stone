@@ -1,0 +1,3 @@
+// expect: E0106
+use t
+let A: f32 = A

@@ -1,0 +1,8 @@
+// expect: E0603
+use t
+behavior b() {
+    sync {
+        one => self.Health.hp = 1.0
+        two => wait heal(self)
+    }
+}

@@ -1,0 +1,7 @@
+// expect: E0501
+use t
+state S { n: u32 }
+behavior b(mut a: S, c: S) {
+    a = c
+    wait tick
+}

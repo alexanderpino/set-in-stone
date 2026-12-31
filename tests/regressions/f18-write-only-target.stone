@@ -1,0 +1,8 @@
+// expect: ok
+use t
+behavior b()
+    reads(self.Body)
+{
+    self.Health.hp = self.Body.speed
+    wait tick
+}

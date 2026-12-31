@@ -1,0 +1,6 @@
+// expect: ok
+use t
+let LIMIT: u32 = 1
+fn f() -> u32 {
+    LIMIT
+}

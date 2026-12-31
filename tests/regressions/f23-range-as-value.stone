@@ -1,0 +1,5 @@
+// expect: E0207
+use t
+fn f() {
+    let r = 0..3
+}

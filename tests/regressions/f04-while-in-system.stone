@@ -1,0 +1,7 @@
+// expect: E0702
+use t
+system s(mut h: Health) {
+    while h.hp > 0.0 {
+        h.hp = h.hp - 1.0
+    }
+}

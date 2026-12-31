@@ -1,0 +1,3 @@
+// expect: E0202
+use t
+let A: u32 = 1.5

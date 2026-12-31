@@ -1,0 +1,7 @@
+// expect: E0704
+use t
+fn f(e: EntityId) -> u32
+    reads() requires e.Health != None
+{
+    1
+}

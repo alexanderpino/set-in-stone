@@ -1,0 +1,11 @@
+// expect: E0601
+use t
+fn opt() -> Option<u32> {
+    None
+}
+fn keep(x: u32) -> u32 {
+    x
+}
+behavior b() {
+    let n = keep(wait some opt())
+}

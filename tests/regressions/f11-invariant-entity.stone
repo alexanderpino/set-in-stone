@@ -1,0 +1,6 @@
+// expect: E0705
+use t
+state S {
+    e: EntityId
+    invariant e.Health != None
+}

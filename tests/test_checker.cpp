@@ -138,10 +138,28 @@ STONE_TEST(checker, review_cases_are_rejected) {
     }
 }
 
+// What reviews found; each file says which codes it must give, or `ok`.
+STONE_TEST(checker, regressions) {
+    int seen = 0;
+    for (const fs::path& path : files_in("regressions")) {
+        ++seen;
+        const std::string text = support::read_file(path.string());
+        const std::size_t from = text.find(": ") + 2;
+        const std::string expected = text.substr(from, text.find('\n', from) - from);
+        const auto reports = run(with_context(path));
+        std::string codes;
+        for (const Report& r : reports) codes += (codes.empty() ? "" : " ") + r.code;
+        CHECK_MSG(codes == (expected == "ok" ? "" : expected), path.filename().string() + ": " + listing(reports));
+    }
+    CHECK(seen >= 40);
+}
+
 STONE_TEST(checker, certain_fixes_remove_their_error) {
     int applied = 0;
-    for (const fs::path& path : files_in("rules")) {
-        if (!is_case(path, ".bad.")) continue;
+    auto paths = files_in("rules");
+    for (const fs::path& path : files_in("regressions")) paths.push_back(path);
+    for (const fs::path& path : paths) {
+        if (!is_case(path, ".bad.") && path.parent_path().filename() != "regressions") continue;
         auto sources = with_context(path);
         const auto reports = run(sources);
         if (reports.size() != 1 || !reports[0].certain) continue;
@@ -277,4 +295,46 @@ STONE_TEST(checker, five_hundred_lines_are_checked_in_time) {
     std::printf("  checked %d lines: median %.2f ms, p99 %.2f ms\n", lines, times[50], times[98]);
     // the limit is for release builds; sanitizers make the same work many times slower
     if (!STONE_SANITIZED) CHECK(times[98] < 50.0);
+}
+
+// Input built to make a naive implementation recurse without end or take quadratic or exponential time.
+STONE_TEST(checker, hostile_input_ends_quickly) {
+    const auto quick = [](const char* what, const std::string& script) {
+        const auto start = std::chrono::steady_clock::now();
+        (void)run({{"s.stone", script, false}});
+        const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
+        std::printf("  %s: %.2f s\n", what, seconds);
+        CHECK_MSG(seconds < (STONE_SANITIZED ? 20.0 : 2.0), what);
+    };
+    quick("self-referring variable", "fn f() {\n    let mut r = None\n    r = Some(Err(r))\n    let n: u32 = r\n}\n");
+    quick("two such variables",
+          "fn f() {\n    let mut r = None\n    let mut q = None\n    r = Some(Err(r))\n    q = Some(Err(q))\n    r = q\n}\n");
+    std::string doubled = "fn f() {\n    let x0: u32 = 0\n";
+    for (int i = 1; i <= 40; ++i) {
+        const std::string n = std::to_string(i), p = std::to_string(i - 1);
+        doubled += "    let mut x" + n + " = Ok(x" + p + ")\n    x" + n + " = Err(x" + p + ")\n";
+    }
+    doubled += "    let z: u32 = x40\n}\n";
+    quick("doubling type", doubled);
+    std::string functions, variants = "enum V {\n", arms;
+    for (int i = 0; i < 30'000; ++i) {
+        const std::string n = std::to_string(i);
+        functions += "fn f" + n + "() {}\n";
+        variants += "    A" + n + "\n";
+        arms += "        V::A" + n + " => 1\n";
+    }
+    quick("many functions", functions);
+    quick("many variants", variants + "}\nfn f(v: V) -> u32 {\n    match v {\n" + arms + "    }\n}\n");
+    std::string locals = "fn f() {\n";
+    for (int i = 0; i < 30'000; ++i) locals += "    let a" + std::to_string(i) + " = 1\n";
+    quick("many locals", locals + "}\n");
+    std::string unknown;
+    for (int i = 0; i < 30'000; ++i) unknown += "fn g" + std::to_string(i) + "() {\n    nothing()\n}\n";
+    quick("many errors", unknown);
+    std::string chain = "struct S0 { n: u32 }\n";
+    for (int i = 1; i <= 20'000; ++i)
+        chain += "struct S" + std::to_string(i) + " { a: S" + std::to_string(i - 1) + " }\n";
+    chain += "state Keep { s: S20000 }\n";
+    quick("long chain of structs", chain);
+    CHECK(run({{"s.stone", chain, false}}).empty());
 }

@@ -1,0 +1,3 @@
+// expect: E0103
+fn f(a: Kind, b: PayError) {}
+fn g(a: Kind) {}

@@ -1,0 +1,8 @@
+// expect: ok
+use t
+fn cool() -> Duration {
+    1s
+}
+behavior b() {
+    wait cool()
+}

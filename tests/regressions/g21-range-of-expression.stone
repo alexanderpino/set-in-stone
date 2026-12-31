@@ -1,0 +1,3 @@
+// expect: E0706
+use t
+@range(0, 10) let OUT: i32 = 5 + 100

@@ -1,0 +1,5 @@
+// expect: E0207
+use t
+fn f(a: List<u32, 4>, b: List<u32, 4>) -> bool {
+    a == b
+}

@@ -1,0 +1,6 @@
+// expect: E0202
+use t
+behavior b() {
+    self.Health.hp += 1
+    wait tick
+}

@@ -1,0 +1,4 @@
+// expect: E0106
+use t
+let A: f32 = B
+let B: f32 = A
