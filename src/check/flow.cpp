@@ -83,10 +83,14 @@ struct Flow {
     Vec<Found> effects;
     Vec<std::uint32_t> cost;  // per node: bytes a wait point keeps
     Vec<std::uint8_t> reported_local;
+    // the live set at the top of each loop, kept between passes over the routine
+    Vec<std::uint32_t> loop_slot;  // per node, into `loop_words`
+    Vec<std::uint64_t> loop_words;
+    bool grew = false;
 
     explicit Flow(Checker& checker)
         : c(checker), m(checker.m), effects(checker.m.allocator), cost(checker.m.allocator),
-          reported_local(checker.m.allocator) {}
+          reported_local(checker.m.allocator), loop_slot(checker.m.allocator), loop_words(checker.m.allocator) {}
 
     const Tree& t() const { return *tree; }
     Kind kind(std::uint32_t node) const { return kind_of(t(), node); }
@@ -746,32 +750,38 @@ struct Flow {
         }
     }
 
+    // One pass over the body from the remembered top; `run` repeats the routine until no top grows. Iterating each
+    // loop on its own would visit a body once per combination of the loops around it.
     void loop_backward(std::uint32_t node, Live& live, const Exits& exits) {
         const std::uint32_t body = find_child(t(), node, Kind::Block);
         std::uint32_t head = node_child(t(), node, 0);
         if (head == body) head = kNoIndex;
         const Live after(live, c.oom);
-        Live top(live, c.oom);
         const Kind k = kind(node);
-        if (k == Kind::LoopStmt)
-            for (std::size_t i = 0; i < top.words.size(); ++i) top.words[i] = 0;
         const bool is_for = k == Kind::ForStmt;
         const Symbol variable = is_for ? symbol(node) : Symbol{SymbolKind::None, 0, 0};
-        for (std::uint32_t round = 0; round <= local_count() + 1 && !c.oom; ++round) {
-            Live next(top, c.oom);
-            if (body != kNoIndex) backward(body, next, Exits{&after, &top});
-            if (variable.kind == SymbolKind::Local) next.remove(local_bit(variable.index));
-            if (head != kNoIndex) {
-                if (is_for) use(head, next);  // the list is kept for the whole loop
-                else backward(head, next, exits);
-            }
-            if (k != Kind::LoopStmt) next.unite(after);
-            next.unite(top);
-            const bool stable = next.equals(top);
-            top.assign(next);
-            if (stable) break;
+        if (loop_slot[node] == kNoIndex) {
+            loop_slot[node] = static_cast<std::uint32_t>(loop_words.size());
+            for (std::size_t i = 0; i < after.words.size(); ++i)
+                if (!loop_words.push(0)) c.oom = true;
         }
-        live.assign(top);
+        if (c.oom) return;
+        const std::uint32_t slot = loop_slot[node];
+        Live top(after, c.oom);
+        for (std::size_t i = 0; i < top.words.size(); ++i) top.words[i] = loop_words[slot + i];
+        if (k != Kind::LoopStmt) top.unite(after);
+        Live next(top, c.oom);
+        if (body != kNoIndex) backward(body, next, Exits{&after, &top});
+        if (variable.kind == SymbolKind::Local) next.remove(local_bit(variable.index));
+        if (head != kNoIndex) {
+            if (is_for) use(head, next);  // the list is kept for the whole loop
+            else backward(head, next, exits);
+        }
+        if (k != Kind::LoopStmt) next.unite(after);
+        next.unite(top);
+        for (std::size_t i = 0; i < next.words.size() && !c.oom; ++i)
+            if (loop_words[slot + i] != next.words[i]) loop_words[slot + i] = next.words[i], grew = true;
+        live.assign(next);
         if (is_for && head != kNoIndex) {
             const TypeId over = type_of(head);
             if (c.kind(over) == TypeKind::List && body != kNoIndex && waits_inside(body))
@@ -888,8 +898,15 @@ struct Flow {
             all_arm_conflicts(body);
             checkpoints(body);
             for (std::uint32_t i = 0; i < local_count(); ++i) reported_local[i] = 0;
-            Live live(m.allocator, local_count(), c.oom);
-            backward(body, live, Exits{nullptr, nullptr});
+            loop_slot.clear();
+            loop_words.clear();
+            for (std::size_t i = 0; i < t().nodes.size(); ++i)
+                if (!loop_slot.push(kNoIndex)) c.oom = true;
+            do {
+                grew = false;
+                Live live(m.allocator, local_count(), c.oom);
+                backward(body, live, Exits{nullptr, nullptr});
+            } while (grew && !c.oom);
             check_frame(d, body);
         }
     }

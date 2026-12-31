@@ -124,8 +124,28 @@ void Checker::type_name(TypeId t, Text& out) const {
     }
 }
 
-bool Checker::storable(TypeId t, int depth) const {
-    if (depth > kMaxTypeDepth) return false;
+Checker::TypeFacts* Checker::facts_of(TypeId t) {
+    while (facts.size() <= t)
+        if (!facts.push(TypeFacts{0, 1, 0, 0})) {
+            oom = true;
+            return nullptr;
+        }
+    return &facts[t];
+}
+
+bool Checker::storable(TypeId t, int depth) {
+    t = resolve(t);
+    TypeFacts* known = facts_of(t);
+    if (known == nullptr) return true;
+    if (known->storable_state >= 2) return known->storable_state == 2;
+    if (known->storable_state == 1 || depth > kMaxTypeDepth) return false;
+    known->storable_state = 1;
+    const bool yes = compute_storable(t, depth);
+    if (TypeFacts* done = facts_of(t)) done->storable_state = yes ? 2 : 3;
+    return yes;
+}
+
+bool Checker::compute_storable(TypeId t, int depth) {
     const Type& x = type(t);
     switch (x.kind) {
         case TypeKind::Str: case TypeKind::List: case TypeKind::Range: case TypeKind::State: return false;
@@ -150,8 +170,25 @@ bool Checker::storable(TypeId t, int depth) const {
     }
 }
 
-bool Checker::layout(TypeId t, std::uint32_t& size, std::uint32_t& align, int depth) const {
-    if (depth > kMaxTypeDepth) return false;
+bool Checker::layout(TypeId t, std::uint32_t& size, std::uint32_t& align, int depth) {
+    t = resolve(t);
+    TypeFacts* known = facts_of(t);
+    if (known == nullptr) return false;
+    if (known->layout_state == 2) {
+        size = known->size, align = known->align;
+        return true;
+    }
+    if (known->layout_state != 0 || depth > kMaxTypeDepth) return false;
+    known->layout_state = 1;
+    const bool ok = compute_layout(t, size, align, depth);
+    if (TypeFacts* done = facts_of(t)) {
+        done->layout_state = ok ? 2 : 3;
+        if (ok) done->size = size, done->align = static_cast<std::uint8_t>(align);
+    }
+    return ok;
+}
+
+bool Checker::compute_layout(TypeId t, std::uint32_t& size, std::uint32_t& align, int depth) {
     const Type& x = type(t);
     const auto round = [](std::uint64_t n, std::uint32_t to) { return (n + to - 1) / to * to; };
     constexpr std::uint64_t kCap = 1u << 30;

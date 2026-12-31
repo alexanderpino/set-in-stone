@@ -134,9 +134,18 @@ struct Checker {
     bool is_float(TypeId t) const;
     bool is_numeric(TypeId t) const { return is_integer(t) || is_float(t); }
     void type_name(TypeId t, Text& out) const;
-    bool storable(TypeId t, int depth = 0) const;
+    bool storable(TypeId t, int depth = 0);
     // Bytes and alignment as in ARCHITECTURE.md section 1; false for a type that contains itself.
-    bool layout(TypeId t, std::uint32_t& size, std::uint32_t& align, int depth = 0) const;
+    bool layout(TypeId t, std::uint32_t& size, std::uint32_t& align, int depth = 0);
+    bool compute_layout(TypeId t, std::uint32_t& size, std::uint32_t& align, int depth);
+    bool compute_storable(TypeId t, int depth);
+    // Both answers per type, so that structs sharing field types are walked once.
+    struct TypeFacts {
+        std::uint32_t size;
+        std::uint8_t align, layout_state, storable_state;  // state: 0 unknown, 1 being computed, 2 yes, 3 no
+    };
+    Vec<TypeFacts> facts{m.allocator};
+    TypeFacts* facts_of(TypeId t);
 
     // diagnostics (check.cpp)
     void report(const char* code, Place at, std::initializer_list<std::string_view> message, Fix fix = {},
@@ -158,7 +167,7 @@ struct Checker {
 
     // body.cpp
     void check_bodies();
-    Vec<std::uint32_t> failed_routines;  // routines with a type error: their flow is not analysed
+    Vec<std::uint32_t> failed_routines{m.allocator};  // routines with a type error: their flow is not analysed
 
     // flow.cpp
     void check_flow();

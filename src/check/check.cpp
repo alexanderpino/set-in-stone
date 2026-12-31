@@ -151,7 +151,7 @@ Expected<CheckedModule> check(std::span<const SourceInput> sources, Allocator al
         for (std::size_t i = 0; i < file->tree.nodes.size(); ++i)
             if (!file->types.push(0) || !file->symbols.push(Symbol{SymbolKind::None, 0, 0})) return kOutOfMemory;
     }
-    checking::Checker checker{m, false, Vec<std::uint32_t>(allocator)};
+    checking::Checker checker{m};
     if (!checker.setup_types()) return kOutOfMemory;
     checker.declare_all();
     if (!checker.oom) checker.check_bodies();

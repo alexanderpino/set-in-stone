@@ -8,6 +8,7 @@ struct Declarer {
     Checker& c;
     CheckedModule& m;
     std::string_view type_variable;  // `E` of the signature being read
+    Vec<std::uint8_t> list_memo;
 
     const Tree& tree(std::uint32_t file) const { return m.files[file]->tree; }
 
@@ -268,9 +269,24 @@ struct Declarer {
         m.routines[m.decls[index].routine].effects = head;
     }
 
-    bool holds_list(TypeId type, int depth = 0) const {
-        const Type& x = c.type(type);
-        if (depth > 8) return false;
+    // Whether a value of this type holds a `List<T>` anywhere; asked once per type.
+    bool holds_list(TypeId type, int depth = 0) {
+        const TypeId key = c.resolve(type);
+        while (list_memo.size() <= key)
+            if (!list_memo.push(0)) {
+                c.oom = true;
+                return false;
+            }
+        if (list_memo[key] != 0) return list_memo[key] == 2;
+        list_memo[key] = 1;
+        const bool yes = find_list(key, depth);
+        list_memo[key] = yes ? 2 : 1;
+        return yes;
+    }
+
+    bool find_list(TypeId type, int depth) {
+        const Type x = c.type(type);
+        if (depth > 32) return false;
         if (x.kind == TypeKind::List) return true;
         if (x.kind == TypeKind::Option || x.kind == TypeKind::FixedList) return holds_list(x.a, depth + 1);
         if (x.kind == TypeKind::Result) return holds_list(x.a, depth + 1) || holds_list(x.b, depth + 1);
@@ -474,7 +490,7 @@ void Checker::check_annotations(std::uint32_t file, std::uint32_t node) {
 }
 
 void Checker::declare_all() {
-    Declarer d{*this, m, {}};
+    Declarer d{*this, m, {}, Vec<std::uint8_t>(m.allocator)};
     d.collect();
     if (!oom) d.uses();
     if (!oom) d.resolve();

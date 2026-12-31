@@ -229,3 +229,17 @@ STONE_TEST(checker, schema_lists_inferred_effects) {
     }
     CHECK(found);
 }
+
+// Analyses that revisit a part must not do so once per nesting level or per path.
+STONE_TEST(checker, nested_loops_and_structs_end_quickly) {
+    std::string loops = "behavior b() {\n    let mut x: u32 = 0\n";
+    for (int i = 0; i < 60; ++i) loops += "while x < 9 {\n    let y" + std::to_string(i) + " = x\n    wait tick\n";
+    for (int i = 59; i >= 0; --i) loops += "x = x + y" + std::to_string(i) + "\n}\n";
+    loops += "}\n";
+    CHECK(run({{"s.stone", loops, false}}).empty());
+    std::string structs;
+    for (int i = 0; i < 30; ++i)
+        structs += "struct S" + std::to_string(i) + " { a: S" + std::to_string(i + 1) + ", b: S" + std::to_string(i + 1) + " }\n";
+    structs += "struct S30 { n: u32 }\nstate Keep { s: S0 }\n";
+    CHECK(run({{"s.stone", structs, false}}).empty());
+}
