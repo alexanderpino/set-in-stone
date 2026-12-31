@@ -1,0 +1,94 @@
+use quest
+
+@range(1min, 30min) let TRAIL_TIME: Duration = 10min
+
+enum Ending { Rescued, Betrayed, TooLate }
+
+enum Plan {
+    @label("plan.pay") Pay
+    @label("plan.fight") Fight
+}
+
+state SmithQuest {
+    player: EntityId
+    smith: EntityId
+    trust: u32 = 0
+    invariant trust <= 3
+}
+
+@card("Betaal losgeld")
+flow ransom(mut q: SmithQuest) -> Ending {
+    match wait pay(q.player, 200) {
+        Ok(_) => {
+            q.trust = min(q.trust + 1, 3)
+            Ending::Rescued
+        }
+        Err(PayError::TooPoor(_)) => {
+            wait talk(q.player, "camp.too_poor")
+            Ending::Betrayed
+        }
+        Err(PayError::Refused) => {
+            wait talk(q.player, "camp.refused")
+            Ending::Betrayed
+        }
+    }
+}
+
+@card("Overval het kamp")
+flow assault(q: SmithQuest) -> Ending {
+    race {
+        smith_dies => {
+            wait until !alive(q.smith) every 500ms
+            Ending::TooLate
+        }
+        victory => {
+            wait until cleared(Zone::BanditCamp) every 500ms
+            Ending::Rescued
+        }
+    }
+}
+
+@card("De verdwenen smid")
+flow missing_smith(mut q: SmithQuest) -> Ending
+    reads(any.Transform, host.Quest)
+    emits(ask, finish_quest, pay, talk)
+{
+    @card("Praat met Mara")
+    wait talk(q.player, "mara.intro")
+
+    checkpoint search
+
+    @card("Volg het spoor", note: "Daarna is de smid verplaatst")
+    let in_time = race {
+        tracks => {
+            wait until in_zone(q.player, Zone::MillRuins) every 500ms
+            true
+        }
+        too_slow => {
+            wait TRAIL_TIME
+            false
+        }
+    }
+    if !in_time {
+        finish_quest(false)
+        return Ending::TooLate
+    }
+
+    checkpoint camp
+
+    @card("Bereid je voor")
+    sync {
+        brief => wait talk(q.player, "camp.brief")
+        travel => wait until in_zone(q.player, Zone::BanditCamp) every 500ms
+    }
+
+    @card("Hoe bevrijd je de smid?")
+    let ending = match wait ask(q.player, "camp.plan", Plan) {
+        Plan::Pay => wait ransom(mut q)
+        Plan::Fight => wait assault(q)
+    }
+
+    @card("Afronding")
+    finish_quest(ending == Ending::Rescued)
+    ending
+}

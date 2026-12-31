@@ -1,0 +1,39 @@
+use d2
+
+@range(4.0, 40.0) let DASH_SPEED: f32 = 18.0
+@range(50ms, 500ms) let DASH_TIME: Duration = 160ms
+@range(0ms, 500ms) let IFRAMES: Duration = 120ms
+@range(0ms, 3s) let COOLDOWN: Duration = 600ms
+@range(0ms, 300ms) let BUFFER: Duration = 120ms
+
+state Dash {
+    pressed_at: Time = Time::ZERO
+    used_at: Time = Time::ZERO
+}
+
+behavior player_dash(mut st: Dash)
+    reads(self.Facing) writes(self.Velocity2, self.Hurtbox)
+{
+    sync {
+        input => loop {
+            wait on Pressed(self, Action::Dash)
+            st.pressed_at = now()
+        }
+        dash => loop {
+            wait until st.pressed_at > st.used_at && now() - st.pressed_at <= BUFFER
+            st.used_at = now()
+            let dir = self.Facing.dir
+            sync {
+                iframes => {
+                    hold self.Hurtbox.enabled = false
+                    wait IFRAMES
+                }
+                motion => {
+                    hold self.Velocity2.linear = dir * DASH_SPEED
+                    wait DASH_TIME
+                }
+            }
+            wait COOLDOWN
+        }
+    }
+}
