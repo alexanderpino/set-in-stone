@@ -1,0 +1,6 @@
+// expect: E0302
+use t
+behavior b() {
+    let mut n: u32 = 1
+    wait take(n)
+}
