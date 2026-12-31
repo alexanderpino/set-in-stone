@@ -32,7 +32,7 @@ stonec cards file.stone                    # card data as JSON
 stonec cards file.stone --edit edits.json [--write]
 ```
 
-The JSON shapes are in `openspec/changes/add-stone-syntax/design.md`, D6.
+The JSON shapes are in `openspec/changes/archive/2026-12-31-add-stone-syntax/design.md`, D6.
 
 ## Layout
 
