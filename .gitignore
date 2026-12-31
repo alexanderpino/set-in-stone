@@ -2,6 +2,7 @@
 # Edit at https://www.toptal.com/developers/gitignore?templates=c++,visualstudio,visualstudiocode,jetbrains+all,clion+all
 
 build/
+CMakeUserPresets.json
 
 ### C++ ###
 # Prerequisites
@@ -120,10 +121,10 @@ fabric.properties
 # Ignore everything but code style settings and run configurations
 # that are supposed to be shared within teams.
 
-.idea/*
+**/.idea/*
 
-!.idea/codeStyles
-!.idea/runConfigurations
+!**/.idea/codeStyles
+!**/.idea/runConfigurations
 
 ### JetBrains+all ###
 # Covers JetBrains IDEs: IntelliJ, RubyMine, PhpStorm, AppCode, PyCharm, CLion, Android Studio, WebStorm and Rider
@@ -181,12 +182,12 @@ fabric.properties
 
 
 ### VisualStudioCode ###
-.vscode/*
-!.vscode/settings.json
-!.vscode/tasks.json
-!.vscode/launch.json
-!.vscode/extensions.json
-!.vscode/*.code-snippets
+**/.vscode/*
+!**/.vscode/settings.json
+!**/.vscode/tasks.json
+!**/.vscode/launch.json
+!**/.vscode/extensions.json
+!**/.vscode/*.code-snippets
 
 # Local History for Visual Studio Code
 .history/
@@ -593,3 +594,6 @@ FodyWeavers.xsd
 # Additional files built by Visual Studio
 
 # End of https://www.toptal.com/developers/gitignore/api/c++,visualstudio,visualstudiocode,jetbrains+all,clion+all
+
+# Local working notes on earlier spec drafts
+review-v*/
