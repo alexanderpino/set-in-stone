@@ -40,6 +40,7 @@ struct Parser {
     bool block_failed = false;   // this block already has its primary error
     bool eof_reported = false;
     bool aborted = false;        // out of memory or too deep: everything looks like the end
+    bool header = false;         // host header file
     bool oom = false;
 
     Parser(Tree& t, std::uint32_t first_token)
@@ -287,12 +288,13 @@ struct Parser {
             }
             if (semicolon()) continue;
             const std::uint32_t before = peek().index;
-            if (item()) {
+            if (header ? header_item() : item()) {
                 end_of_line();
                 continue;
             }
             if (peek().index == before) bump();
-            while (!at_end() && !(newline_before() && (at_item_keyword() || at_const()) && in_first_column())) bump();
+            while (!at_end() && !(newline_before() && (at_item_keyword() || at_const() || at_header_word()) && in_first_column()))
+                bump();
         }
     }
 
@@ -328,6 +330,83 @@ struct Parser {
         unexpected(kExpected, "expected an item", "", "",
                    "items start with use, let, struct, enum, state, fn, behavior, flow or system");
         return false;
+    }
+
+    bool at_header_word() const {
+        if (!header) return false;
+        for (std::string_view k : {"host", "component", "event", "asset", "command", "task"})
+            if (at_word(k)) return true;
+        return false;
+    }
+
+    bool header_item() {
+        const std::size_t mark = start();
+        annotations();
+        if (at_word("host")) {
+            bump();
+            const bool ok = name();
+            finish(Kind::HostItem, mark);
+            return ok;
+        }
+        if (at_word("component") || at_word("asset")) {
+            const bool asset = at_word("asset");
+            bump();
+            const bool ok = name() && member_list(Kind::StructItem);
+            if (ok && !asset && same_line() && at_word("readonly")) bump();
+            while (ok && asset && same_line() && at("requires")) condition_clause(Kind::RequiresClause);
+            finish(asset ? Kind::AssetItem : Kind::ComponentItem, mark);
+            return ok;
+        }
+        if (at("enum")) return declaration(mark, Kind::EnumItem);
+        if (at("let")) return let_item(mark, true);
+        if (at_word("event")) {
+            bump();
+            const bool ok = name() && param_list();
+            finish(Kind::EventItem, mark);
+            return ok;
+        }
+        if (at("fn")) return signature(mark, Kind::FnItem);
+        if (at_word("command")) return signature(mark, Kind::CommandItem);
+        if (at_word("task")) return signature(mark, Kind::TaskItem);
+        unexpected(kExpected, "expected a header item", "", "",
+                   "headers hold host, component, enum, event, asset, let, fn, command and task");
+        return false;
+    }
+
+    // `name(params) -> type`, then effects and modifiers in any order on the same line.
+    bool signature(std::size_t mark, Kind k) {
+        bump();
+        bool ok = name() && param_list();
+        if (ok && at("->") && same_line()) {
+            const std::size_t result = start();
+            bump();
+            ok = type();
+            finish(Kind::ReturnType, result);
+        }
+        while (ok && !at_end() && same_line()) {
+            if (at("reads") || at("writes") || at("emits")) ok = effect_clause();
+            else if (at_word("pure") || at_word("external") || at_word("restarts")) bump();
+            else if (at("requires")) ok = condition_clause(Kind::RequiresClause);
+            else break;
+        }
+        finish(k, mark);
+        return ok;
+    }
+
+    bool param_list() {
+        const std::size_t list = start();
+        const Span opener = here();
+        if (!expect("(")) return false;
+        ++group_depth;
+        while (!at_end() && !at(")")) {
+            if (!param()) break;
+            if (!at(",")) break;
+            bump();
+        }
+        --group_depth;
+        const bool ok = close(")", opener);
+        finish(Kind::ParamList, list);
+        return ok;
     }
 
     bool name() {
@@ -476,7 +555,14 @@ struct Parser {
                 error(kRef, amp.start, amp.end, "`&` is not Stone", "", nullptr, kLikely);
             }
         }
-        if (!type()) return false;
+        if (header && at("enum")) {  // `options: enum E` names the enum the caller passes
+            const std::size_t variable = start();
+            bump();
+            if (!name()) return false;
+            finish(Kind::Type, variable);
+        } else if (!type()) {
+            return false;
+        }
         finish(Kind::Param, mark);
         return true;
     }
@@ -494,23 +580,7 @@ struct Parser {
 
     bool routine(std::size_t mark, Kind k) {
         bump();
-        bool ok = name();
-        if (ok) {
-            const std::size_t list = start();
-            const Span opener = here();
-            ok = expect("(");
-            if (ok) {
-                ++group_depth;
-                while (!at_end() && !at(")")) {
-                    if (!param()) break;
-                    if (!at(",")) break;
-                    bump();
-                }
-                --group_depth;
-                ok = close(")", opener);
-                finish(Kind::ParamList, list);
-            }
-        }
+        bool ok = name() && param_list();
         if (ok && at("->")) {
             const std::size_t result = start();
             bump();
@@ -1203,13 +1273,16 @@ struct Parser {
 
 }  // namespace
 
-Expected<Tree> parse(std::string_view source, Allocator allocator) {
+namespace {
+
+Expected<Tree> parse_file(std::string_view source, Allocator allocator, bool header) {
     if (source.size() > kMaxSourceBytes) return Error{ErrorCode::InputTooLarge, "source larger than 16 MiB"};
     Tree tree(allocator);
     if (!source.empty() && !tree.text.append(source.data(), source.size())) return kOutOfMemory;
     tree.source_length = static_cast<std::uint32_t>(source.size());
     if (!lex(tree, 0, tree.source_length)) return kOutOfMemory;
     Parser parser(tree, 0);
+    parser.header = header;
     parser.items();
     if (parser.oom) return kOutOfMemory;
     parser.aborted ? parser.take_rest() : parser.flush_trivia();
@@ -1218,6 +1291,12 @@ Expected<Tree> parse(std::string_view source, Allocator allocator) {
     if (parser.oom) return kOutOfMemory;
     return tree;
 }
+
+}  // namespace
+
+Expected<Tree> parse(std::string_view source, Allocator allocator) { return parse_file(source, allocator, false); }
+
+Expected<Tree> parse_header(std::string_view source, Allocator allocator) { return parse_file(source, allocator, true); }
 
 Expected<std::uint32_t> parse_fragment(Tree& tree, std::string_view text, Fragment fragment) {
     if (text.size() > kMaxSourceBytes || tree.text.size() + text.size() > 4u * std::size_t{kMaxSourceBytes})
