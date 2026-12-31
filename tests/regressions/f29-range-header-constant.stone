@@ -1,0 +1,3 @@
+// expect: ok
+use t
+@range(1.0, 20.0) let A: f32 = LIMIT

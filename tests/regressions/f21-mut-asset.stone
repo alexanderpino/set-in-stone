@@ -1,0 +1,9 @@
+// expect: E0302
+use t
+fn bump(mut v: Vec3) {
+    v.x += 1.0
+}
+fn f(r: Route) {
+    let mut a = r
+    bump(a.points[0])
+}

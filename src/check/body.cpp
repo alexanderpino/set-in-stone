@@ -81,14 +81,26 @@ struct Body {
     bool no_fix = false;           // the value being checked sits where a rewrite would not compile
     std::uint32_t range_head = kNoIndex;  // the only place a range may stand
     HashIndex local_names;         // parallel to `scope`
-    struct Number {
-        double value = 0;
-        enum State : std::uint8_t { Unknown, Known, Failed } state = Unknown;
+    struct Range_ {
+        std::uint32_t file, annotation, lo, hi, value;
+        TypeId type;
     };
-    Vec<Number> worked_out;        // by declaration
+    bool undecided = false;        // the last exhaustiveness check gave up
+    Vec<Range_> ranges;            // `@range` annotations still to judge
+    Vec<std::uint32_t> order;      // constants, each after the ones it names
+    struct Value {
+        double real = 0;
+        std::int64_t whole = 0;
+    };
+    struct Slot {
+        Value value;
+        bool known = false;
+    };
+    Vec<Slot> worked_out;          // by declaration
 
     explicit Body(Checker& checker)
-        : c(checker), m(checker.m), scope(checker.m.allocator), typed(checker.m.allocator), local_names(checker.m.allocator), worked_out(checker.m.allocator) {}
+        : c(checker), m(checker.m), scope(checker.m.allocator), typed(checker.m.allocator), local_names(checker.m.allocator), ranges(checker.m.allocator), order(checker.m.allocator),
+          worked_out(checker.m.allocator) {}
 
     void leave(std::size_t mark) {
         scope.truncate(mark);
@@ -1200,7 +1212,10 @@ struct Body {
                   c.name_place(d));
         TypeId result = d.type;
         if (count(node, args, d.member_count, c.name_place(d))) {
-            for (std::uint32_t i = 0; i < d.member_count; ++i) parameter(args.nodes[i], d, i, result);
+            Vec<std::uint32_t> unmarked(m.allocator);  // `mut` parameters passed without `mut`
+            for (std::uint32_t i = 0; i < d.member_count; ++i)
+                if (parameter(args.nodes[i], d, i, result) && !unmarked.push(i)) c.oom = true;
+            for (std::uint32_t i : unmarked) ask_for_mut(args, d, i);
             overlapping(args, d);
         }
         return result;
@@ -1223,7 +1238,67 @@ struct Body {
         return s.kind == SymbolKind::Local && m.locals[s.index].is_mut;
     }
 
-    void parameter(std::uint32_t node, const Decl& d, std::uint32_t i, TypeId& result) {
+    // What a `mut` argument must meet beyond its type.
+    void lend(std::uint32_t value, const Decl& d, const Member& p) {
+        if (!writable(value)) return;
+        // across a call that waits, only a whole state may be lent out
+        const bool waits = d.kind != DeclKind::Fn && d.kind != DeclKind::Command;
+        PathKey path;
+        const bool whole_state = path_of(value, path) && path.local != kNoIndex && path.depth == 0 &&
+                                 kind_of(tree(), value) == Kind::NameExpr && m.locals[path.local].is_state;
+        // a script whose own `mut` parameter is no state is already refused where it is declared
+        const bool refused_there = (d.kind == DeclKind::Behavior || d.kind == DeclKind::Flow) && kind(p.type) != TypeKind::State;
+        if (waits && !whole_state && !refused_there)
+            error("E0503", place(value), {"only a whole `state` may be passed as `mut` to a call that waits"}, {},
+                  "pass the state and change the field inside");
+    }
+
+    // Whether `value`, argument `i`, would be accepted with `mut` in front: the checks themselves, run silently.
+    bool may_lend(const Args& args, const Decl& d, std::uint32_t i, std::uint32_t value) {
+        const bool blocked = block_failed, failed = body_failed;
+        block_failed = true;
+        body_failed = false;
+        lend(value, d, m.members[d.first_member + i]);
+        const bool ok = !body_failed && overlap_of(args, d, i) == kNoIndex;
+        block_failed = blocked;
+        body_failed = failed;
+        return ok;
+    }
+
+    void ask_for_mut(const Args& args, const Decl& d, std::uint32_t i) {
+        const std::uint32_t node = args.nodes[i];
+        const Member p = m.members[d.first_member + i];
+        const Range r = node_range(tree(), node);
+        Text replacement(m.allocator);
+        TextOut out{replacement};
+        out.put("mut "), out.put(source(node));
+        if (out.failed) c.oom = true;
+        Fix fix;
+        // inside an arm the new write may clash with another arm, which only the flow pass can tell
+        if (arm_depth == 0 && mutable_place(node) && may_lend(args, d, i, node))
+            fix = {r.start, r.end, view(replacement), "certain"};
+        error("E0302", place(node), {"`", p.name, "` is `mut`: write `mut` at the call"}, fix,
+              "pass a `let mut` binding with `mut`", c.place(p.file, p.node));
+    }
+
+    // The first other argument that shares storage with the lent argument `i`, or kNoIndex.
+    std::uint32_t overlap_of(const Args& args, const Decl& d, std::size_t i) {
+        const Tree& t = tree();
+        const auto value = [&](std::size_t at) {
+            return kind_of(t, args.nodes[at]) == Kind::MutArg ? node_child(t, args.nodes[at]) : args.nodes[at];
+        };
+        PathKey lent;
+        if (i >= d.member_count || !path_of(value(i), lent)) return kNoIndex;
+        for (std::size_t j = 0; j < args.nodes.size(); ++j) {
+            PathKey used;
+            if (i != j && value(j) != kNoIndex && path_of(value(j), used) && overlaps(lent, used))
+                return static_cast<std::uint32_t>(j);
+        }
+        return kNoIndex;
+    }
+
+    // True when `mut` is missing at this argument.
+    bool parameter(std::uint32_t node, const Decl& d, std::uint32_t i, TypeId& result) {
         const Tree& t = tree();
         const Member p = m.members[d.first_member + i];
         const Place declared = c.place(p.file, p.node);
@@ -1235,61 +1310,39 @@ struct Body {
                 plain = m.members[m.decls[found].first_member + v].payload_count == 0;
             if (!plain) {
                 error("E0202", place(node), {"name an enum whose variants carry no data"}, {}, "declare one and pass its name", declared);
-                return;
+                return false;
             }
             symbol(node) = {SymbolKind::Decl, found, 0};
             record(node, m.decls[found].type);
             if (kind(d.type) == TypeKind::Enum && c.type(d.type).decl == kNoIndex) result = m.decls[found].type;
-            return;
+            return false;
         }
         const bool marked = kind_of(t, node) == Kind::MutArg;
         const std::uint32_t value = marked ? node_child(t, node) : node;
-        if (value == kNoIndex) return;
+        if (value == kNoIndex) return false;
         const TypeId got = expression(value, p.type, true, false);
         if (marked) record(node, got);
         no_fix = marked || p.is_mut;  // a conversion is not a place
         require(value, got, p.type, declared);
         no_fix = false;
-        const Range r = node_range(t, node);
-        if (p.is_mut && !marked) {
-            Text replacement(m.allocator);
-            TextOut out{replacement};
-            out.put("mut "), out.put(source(node));
-            if (out.failed) c.oom = true;
-            Fix fix;
-            if (mutable_place(value)) fix = {r.start, r.end, view(replacement), "certain"};
-            error("E0302", place(node), {"`", p.name, "` is `mut`: write `mut` at the call"}, fix,
-                  "pass a `let mut` binding with `mut`", declared);
-        } else if (!p.is_mut && marked) {
+        if (p.is_mut && !marked) return true;
+        if (!p.is_mut && marked) {
+            const Range r = node_range(t, node);
             error("E0302", place(node), {"`", p.name, "` is not `mut`"}, {r.start, r.end, source(value), "certain"}, nullptr, declared);
-        } else if (marked && writable(value)) {
-            // across a call that waits, only a whole state may be lent out
-            const bool waits = d.kind != DeclKind::Fn && d.kind != DeclKind::Command;
-            PathKey path;
-            const bool whole_state = path_of(value, path) && path.local != kNoIndex && path.depth == 0 &&
-                                     kind_of(t, value) == Kind::NameExpr && m.locals[path.local].is_state;
-            // a script whose own `mut` parameter is no state is already refused where it is declared
-            const bool refused_there = (d.kind == DeclKind::Behavior || d.kind == DeclKind::Flow) && kind(p.type) != TypeKind::State;
-            if (waits && !whole_state && !refused_there)
-                error("E0503", place(value), {"only a whole `state` may be passed as `mut` to a call that waits"}, {},
-                      "pass the state and change the field inside");
+        } else if (marked) {
+            lend(value, d, p);
         }
+        return false;
     }
 
     void overlapping(const Args& args, const Decl& d) {
         const Tree& t = tree();
-        for (std::size_t i = 0; i < args.nodes.size() && i < d.member_count; ++i) {
+        for (std::size_t i = 0; i < args.nodes.size(); ++i) {
             if (kind_of(t, args.nodes[i]) != Kind::MutArg) continue;
-            PathKey lent;
-            if (!path_of(node_child(t, args.nodes[i]), lent)) continue;
-            for (std::size_t j = 0; j < args.nodes.size(); ++j) {
-                if (i == j) continue;
-                const std::uint32_t other = kind_of(t, args.nodes[j]) == Kind::MutArg ? node_child(t, args.nodes[j]) : args.nodes[j];
-                PathKey used;
-                if (other != kNoIndex && path_of(other, used) && overlaps(lent, used))
-                    error("E0303", place(args.nodes[j]), {"a `mut` argument may not overlap another"}, {}, "pass a copy",
-                          place(args.nodes[i]));
-            }
+            const std::uint32_t j = overlap_of(args, d, i);
+            if (j != kNoIndex)
+                error("E0303", place(args.nodes[j]), {"a `mut` argument may not overlap another"}, {}, "pass a copy",
+                      place(args.nodes[i]));
         }
     }
 
@@ -1520,10 +1573,14 @@ struct Body {
         Vec<TypeId> column_types(m.allocator);
         if (!column_types.push(of)) c.oom = true;
         std::uint64_t budget = 4'000'000;
+        undecided = false;
         Text missing(m.allocator);
         if (kind(of) != TypeKind::Error && !block_failed && !exhaustive(matrix, column_types, budget, &missing)) {
-            error("E0205", place(subject == kNoIndex ? node : subject), {"missing case: `", view(missing), "`"}, {},
-                  "add the arm, or `_`");
+            const Place at = place(subject == kNoIndex ? node : subject);
+            if (undecided)
+                error("E0205", at, {"this match is too large to decide; add a `_` arm"}, {}, "add a `_` arm");
+            else
+                error("E0205", at, {"missing case: `", view(missing), "`"}, {}, "add the arm, or `_`");
         }
         return record(node, result);
     }
@@ -1844,7 +1901,7 @@ struct Body {
         if (matrix.width == 0) return true;
         // a column of `_` in every row decides nothing: drop those in one step instead of one level each
         if (matrix.width > 1) {
-            if (std::uint64_t{matrix.rows} * matrix.width > budget) return false;
+            if (std::uint64_t{matrix.rows} * matrix.width > budget) return undecided = true, false;
             budget -= std::uint64_t{matrix.rows} * matrix.width;
             Vec<std::uint32_t> used(m.allocator);
             for (std::uint32_t i = 0; i < matrix.width; ++i) {
@@ -1871,7 +1928,7 @@ struct Body {
         }
         // past this depth, ask for a `_` arm rather than run out of stack
         constexpr int kDeepest = 128;
-        if (depth > kDeepest) return false;
+        if (depth > kDeepest) return undecided = true, false;
         const std::uint32_t width = matrix.width;
         const TypeId of = types[0];
         if (kind(of) == TypeKind::Error || kind(of) == TypeKind::Never) return true;
@@ -1892,7 +1949,8 @@ struct Body {
             }
         }
         const std::uint64_t cost = std::uint64_t{matrix.rows} * width;
-        if (cost > budget || c.oom) return false;
+        if (cost > budget) return undecided = true, false;
+        if (c.oom) return false;
         budget -= cost;
         // what the rows with `_` here cover by themselves; also the answer for a head no row names
         const auto rest = [&](Text* out) {
@@ -1928,7 +1986,7 @@ struct Body {
             Matrix next(m.allocator);
             next.width = made.arity + width - 1;
             const std::uint64_t cells = (static_cast<std::uint64_t>(to - from) + wild.size()) * next.width;
-            if (cells > budget) return false;
+            if (cells > budget) return undecided = true, false;
             Vec<TypeId> column_types(m.allocator);
             for (std::uint32_t a = 0; a < made.arity; ++a)
                 if (!column_types.push(made.enum_decl == kNoIndex ? made.only : m.payloads[made.first_payload + a])) c.oom = true;
@@ -2182,26 +2240,87 @@ struct Body {
         }
     }
 
-    // The number a constant expression stands for: literals, other constants, parentheses and `+ - * / %`.
-    // False when it cannot be told.
-    bool number_of(std::uint32_t of_file, std::uint32_t node, bool whole, double& out, int depth = 0) {
-        constexpr int kDeepest = 64;
+    // What a number of this type is: integers are exact, `f32` and `Angle` are rounded as they will be stored.
+    enum class Numeric { Whole, Single, Double };
+
+    Numeric numeric_of(TypeId type) const {
+        const TypeKind k = kind(type);
+        if (c.is_integer(type)) return Numeric::Whole;
+        return k == TypeKind::F32 || k == TypeKind::Angle ? Numeric::Single : Numeric::Double;
+    }
+    static double rounded(double v, Numeric as) { return as == Numeric::Single ? static_cast<double>(static_cast<float>(v)) : v; }
+
+    // False when the result does not fit the type, so the script would trap.
+    bool within(std::int64_t v, TypeId type) const {
+        switch (kind(type)) {
+            case TypeKind::I32: return v >= INT32_MIN && v <= INT32_MAX;
+            case TypeKind::U32: return v >= 0 && v <= UINT32_MAX;
+            case TypeKind::U64: return v >= 0;
+            default: return true;
+        }
+    }
+
+    static bool apply(std::string_view op, std::int64_t a, std::int64_t b, std::int64_t& out) {
+        constexpr std::int64_t kLow = INT64_MIN, kHigh = INT64_MAX;
+        if (op == "+") {
+            if (b > 0 ? a > kHigh - b : a < kLow - b) return false;
+            out = a + b;
+        } else if (op == "-") {
+            if (b < 0 ? a > kHigh + b : a < kLow + b) return false;
+            out = a - b;
+        } else if (op == "*") {
+            if (a != 0 && b != 0 &&
+                ((a == -1 && b == kLow) || (b == -1 && a == kLow) || (a > 0 ? (b > 0 ? a > kHigh / b : b < kLow / a)
+                                                                             : (b > 0 ? a < kLow / b : b < kHigh / a))))
+                return false;
+            out = a * b;
+        } else if (op == "/" || op == "%") {
+            if (b == 0 || (a == kLow && b == -1)) return false;
+            out = op == "/" ? a / b : a % b;
+        } else {
+            return false;
+        }
+        return true;
+    }
+
+    // The number a constant expression stands for: literals, `ZERO`, other constants, parentheses, `-` and
+    // `+ - * / %`. False when it cannot be told.
+    bool number_of(std::uint32_t of_file, std::uint32_t node, TypeId type, Value& out, int depth = 0) {
+        constexpr int kDeepest = 256;  // the parser nests expressions less deeply than this
         const Tree& t = m.files[of_file]->tree;
+        const Numeric as = numeric_of(type);
         if (depth > kDeepest) return false;
         const Kind k = kind_of(t, node);
-        if (k == Kind::UnaryExpr || k == Kind::ParenExpr) {
+        if (k == Kind::ParenExpr) {
             const std::uint32_t inner = node_child(t, node);
-            if (inner == kNoIndex || !number_of(of_file, inner, whole, out, depth + 1)) return false;
-            if (k == Kind::UnaryExpr) {
-                if (find_token(t, node, "-") == kNoIndex) return false;
-                out = -out;
-            }
+            return inner != kNoIndex && number_of(of_file, inner, type, out, depth + 1);
+        }
+        if (k == Kind::UnaryExpr) {
+            const std::uint32_t inner = node_child(t, node);
+            if (inner == kNoIndex || find_token(t, node, "-") == kNoIndex) return false;
+            // the lowest integer has no positive counterpart
+            if (as == Numeric::Whole && kind_of(t, inner) == Kind::LiteralExpr) return literal(t, inner, type, true, out);
+            if (!number_of(of_file, inner, type, out, depth + 1) || out.whole == INT64_MIN) return false;
+            out = {-out.real, -out.whole};
+            return as != Numeric::Whole || within(out.whole, type);
+        }
+        if (k == Kind::NameExpr) {
+            const std::uint32_t decl = c.find_decl(name_of(t, node), of_file);
+            if (decl >= worked_out.size() || !worked_out[decl].known) return false;
+            out = worked_out[decl].value;
             return true;
         }
-        if (k == Kind::NameExpr) return constant_number(c.find_decl(name_of(t, node), of_file), out, depth);
+        if (k == Kind::PathExpr) {
+            std::string_view words[2];
+            int count = 0;
+            Children parts{t, node};
+            for (std::uint32_t child; parts.next(child);)
+                if (!is_node(child) && token_name(t, child) != "::" && count < 2) words[count++] = token_name(t, child);
+            out = {};
+            return count == 2 && (words[0] == "Duration" || words[0] == "Time") && words[1] == "ZERO";
+        }
         if (k == Kind::BinaryExpr) {
             std::string_view op;
-            double right = 0;
             bool first = true;
             Children parts{t, node};  // without the trivia between them
             for (std::uint32_t child; parts.next(child);) {
@@ -2209,29 +2328,50 @@ struct Body {
                     op = token_name(t, child);
                     continue;
                 }
-                if (!number_of(of_file, node_of(child), whole, first ? out : right, depth + 1)) return false;
+                Value right;
+                if (!number_of(of_file, node_of(child), type, first ? out : right, depth + 1)) return false;
                 if (first) {
                     first = false;
                     continue;
                 }
-                if ((op == "/" || op == "%") && right == 0) return false;
-                if (op == "+") out += right;
-                else if (op == "-") out -= right;
-                else if (op == "*") out *= right;
-                else if (op == "/") out = whole ? std::trunc(out / right) : out / right;
-                else if (op == "%") out = std::fmod(out, right);
+                if (as == Numeric::Whole) {
+                    if (!apply(op, out.whole, right.whole, out.whole) || !within(out.whole, type)) return false;
+                    continue;
+                }
+                if ((op == "/" || op == "%") && right.real == 0) return false;
+                if (op == "+") out.real += right.real;
+                else if (op == "-") out.real -= right.real;
+                else if (op == "*") out.real *= right.real;
+                else if (op == "/") out.real /= right.real;
+                else if (op == "%") out.real = std::fmod(out.real, right.real);
                 else return false;
+                out.real = rounded(out.real, as);
             }
             return !first;
         }
-        if (k != Kind::LiteralExpr) return false;
+        return k == Kind::LiteralExpr && literal(t, node, type, false, out);
+    }
+
+    bool literal(const Tree& t, std::uint32_t node, TypeId type, bool negative, Value& out) const {
         std::uint32_t token = kNoIndex;
         Children children{t, node};
         for (std::uint32_t child; children.next(child);) token = child;
         if (token == kNoIndex) return false;
         const std::string_view text = token_name(t, token);
-        double value = 0, scale = 1;
+        const Numeric as = numeric_of(type);
         std::size_t i = 0;
+        if (as == Numeric::Whole) {
+            std::uint64_t n = 0;
+            const std::uint64_t most = static_cast<std::uint64_t>(INT64_MAX) + (negative ? 1 : 0);
+            for (; i < text.size() && text[i] >= '0' && text[i] <= '9'; ++i) {
+                const auto digit = static_cast<std::uint64_t>(text[i] - '0');
+                if (n > (most - digit) / 10) return false;
+                n = n * 10 + digit;
+            }
+            out.whole = static_cast<std::int64_t>(negative ? 0 - n : n);
+            return i > 0 && i == text.size() && within(out.whole, type);
+        }
+        double value = 0, scale = 1;
         bool fraction = false;
         for (; i < text.size() && ((text[i] >= '0' && text[i] <= '9') || text[i] == '.'); ++i) {
             if (text[i] == '.') fraction = true;
@@ -2244,33 +2384,49 @@ struct Body {
         const std::string_view suffix = text.substr(i);
         if (suffix == "s") value *= 1000;
         else if (suffix == "min") value *= 60000;
-        out = value;
+        out.real = rounded(negative ? -value : value, as);
         return i > 0;
     }
 
-    // Each constant is worked out once, however often it is named.
-    bool constant_number(std::uint32_t decl, double& out, int depth) {
-        if (decl == kNoIndex || m.decls[decl].kind != DeclKind::Const || m.decls[decl].header) return false;
-        while (worked_out.size() <= decl)
-            if (!worked_out.push({})) {
-                c.oom = true;
-                return false;
-            }
-        if (worked_out[decl].state == Number::Unknown) {
-            worked_out[decl].state = Number::Failed;  // also ends a constant that names itself
+    // Every constant after the ones it names (`order`), then each `@range` against them.
+    void check_ranges() {
+        if (ranges.empty()) return;
+        for (std::size_t i = 0; i < m.decls.size() && !c.oom; ++i)
+            if (!worked_out.push({})) c.oom = true;
+        for (std::uint32_t decl : order) {
+            if (c.oom) return;
             const Decl d = m.decls[decl];
+            const Tree& t = m.files[d.file]->tree;
             std::uint32_t value = kNoIndex;
-            Children children{m.files[d.file]->tree, d.node};
+            Children children{t, d.node};
             for (std::uint32_t child; children.next(child);) {
                 if (!is_node(child)) continue;
-                const Kind k = kind_of(m.files[d.file]->tree, node_of(child));
+                const Kind k = kind_of(t, node_of(child));
                 if (k != Kind::Type && k != Kind::Annotation) value = node_of(child);
             }
-            double found = 0;
-            if (value != kNoIndex && number_of(d.file, value, c.is_integer(d.type), found, depth + 1)) worked_out[decl] = {found, Number::Known};
+            Value found;
+            if (value != kNoIndex && number_of(d.file, value, d.type, found)) worked_out[decl] = {found, true};
         }
-        out = worked_out[decl].value;
-        return worked_out[decl].state == Number::Known;
+        for (const Range_& r : ranges) {
+            if (c.oom) return;
+            const Place at = c.place(r.file, r.annotation);
+            const TypeKind k = kind(r.type);
+            if (!c.is_numeric(r.type) && k != TypeKind::Duration && k != TypeKind::Angle && k != TypeKind::Time) {
+                c.report("E0706", at, {"`@range` is for numbers and durations"}, {}, "remove it");
+                continue;
+            }
+            Value lo, hi, x;
+            if (!number_of(r.file, r.lo, r.type, lo) || !number_of(r.file, r.hi, r.type, hi) ||
+                !number_of(r.file, r.value, r.type, x)) {
+                c.report("E0708", at, {"`@range` needs a value the checker can work out"}, {},
+                         "use literals, constants and `+ - * / %`");
+                continue;
+            }
+            const bool whole = numeric_of(r.type) == Numeric::Whole;
+            if (whole ? lo.whole > hi.whole || x.whole < lo.whole || x.whole > hi.whole
+                      : lo.real > hi.real || x.real < lo.real || x.real > hi.real)
+                c.report("E0706", at, {"the value must lie in `@range(lo, hi)`"}, {}, "widen the range or change the value");
+        }
     }
 
     void range(std::uint32_t let_node, std::uint32_t value, TypeId type) {
@@ -2284,11 +2440,8 @@ struct Body {
             if (lo == kNoIndex || hi == kNoIndex) continue;
             require(lo, expression(lo, type, true, false), type);
             require(hi, expression(hi, type, true, false), type);
-            double a = 0, b = 0, x = 0;
-            const bool whole = c.is_integer(type);
-            const bool numbers = number_of(file, lo, whole, a) && number_of(file, hi, whole, b);
-            if (!numbers || a > b || !number_of(file, value, whole, x) || x < a || x > b)
-                error("E0706", place(annotation), {"the value must lie in `@range(lo, hi)`"}, {}, "widen the range or change the value");
+            // judged once every constant has been checked
+            if (!body_failed && !ranges.push({file, annotation, lo, hi, value, type})) c.oom = true;
         }
     }
 
@@ -2326,7 +2479,7 @@ struct Body {
         for (std::uint32_t i = 0; i < m.decls.size() && !c.oom; ++i) {
             const Decl& d = m.decls[i];
             if (!begin.push(static_cast<std::uint32_t>(uses_.size()))) c.oom = true;
-            if (d.kind == DeclKind::Const && !d.header) constant_uses(d.file, d.node, uses_);
+            if (d.kind == DeclKind::Const) constant_uses(d.file, d.node, uses_);
             if (!end.push(static_cast<std::uint32_t>(uses_.size())) || !state.push(0)) c.oom = true;
         }
         for (std::uint32_t root = 0; root < m.decls.size() && !c.oom; ++root) {
@@ -2337,6 +2490,7 @@ struct Body {
                 const std::uint32_t v = work.back();
                 if (begin[v] == end[v]) {
                     state[v] = 2;
+                    if (m.decls[v].kind == DeclKind::Const && !order.push(v)) c.oom = true;
                     work.pop();
                     continue;
                 }
@@ -2405,6 +2559,7 @@ void Checker::check_bodies() {
     // constants first: bodies read their types
     for (std::uint32_t i = 0; i < m.decls.size() && !oom; ++i)
         if (m.decls[i].kind == DeclKind::Const) body.constant(i);
+    body.check_ranges();
     for (std::uint32_t i = 0; i < m.decls.size() && !oom; ++i) {
         const DeclKind k = m.decls[i].kind;
         if (k == DeclKind::State || k == DeclKind::Struct || k == DeclKind::Asset || k == DeclKind::Component) body.conditions(i);

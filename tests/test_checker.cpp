@@ -164,12 +164,18 @@ STONE_TEST(checker, certain_fixes_remove_their_error) {
         if (!is_case(path, ".bad.") && path.parent_path().filename() != "regressions") continue;
         auto sources = with_context(path);
         const auto reports = run(sources);
-        if (reports.size() != 1 || !reports[0].certain) continue;
-        const Report& r = reports[0];
-        sources[r.file].text.replace(r.fix_start, r.fix_end - r.fix_start, r.replacement);
-        const auto again = run(sources);
-        ++applied;
-        CHECK_MSG(again.empty(), path.filename().string() + " after `" + r.replacement + "`: " + listing(again));
+        // each certain fix on its own: no error is left where it wrote, and a single error is gone altogether
+        for (const Report& r : reports) {
+            if (!r.certain) continue;
+            auto fixed = sources;
+            fixed[r.file].text.replace(r.fix_start, r.fix_end - r.fix_start, r.replacement);
+            const auto again = run(fixed);
+            ++applied;
+            const std::string what = path.filename().string() + " after `" + r.replacement + "`: " + listing(again);
+            if (reports.size() == 1) CHECK_MSG(again.empty(), what);
+            for (const Report& left : again)
+                CHECK_MSG(left.file != r.file || left.start < r.fix_start || left.start >= r.fix_start + r.replacement.size(), what);
+        }
     }
     CHECK(applied >= 5);
 }
@@ -347,6 +353,18 @@ STONE_TEST(checker, hostile_input_ends_quickly) {
                 "false) => 2\n        W::Q => 3\n    }\n}\n";
     quick("wide variant", payloads);
     CHECK(run({{"s.stone", payloads, false}}).empty());
+
+    // Complete, but more columns matter than the check follows: it says so instead of naming a case.
+    std::string deep = "enum D {\n    P(bool";
+    for (int i = 1; i < 130; ++i) deep += ", bool";
+    deep += ")\n}\nfn f(v: D) -> u32 {\n    match v {\n";
+    for (int row = 0; row <= 130; ++row) {
+        deep += "        D::P(";
+        for (int i = 0; i < 130; ++i) deep += std::string(i ? ", " : "") + (row == 130 ? "false" : i == row ? "true" : "_");
+        deep += ") => 1\n";
+    }
+    const auto undecided = run({{"s.stone", deep + "    }\n}\n", false}});
+    CHECK_MSG(undecided.size() == 1 && undecided[0].message.find("too large") != std::string::npos, listing(undecided));
 
     // Names chosen to share the low bits of an unseeded FNV-1a hash: at each place two blocks that lead to the same
     // low bits, so every combination of them collides.

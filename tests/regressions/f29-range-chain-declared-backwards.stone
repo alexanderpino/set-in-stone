@@ -1,0 +1,5 @@
+// expect: ok
+use t
+@range(0, 9) let A: u32 = B / 2 * 2
+let B: u32 = D
+let D: u32 = 7

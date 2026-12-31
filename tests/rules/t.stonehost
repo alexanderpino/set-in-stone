@@ -19,3 +19,4 @@ task pay(amount: u32) -> Result<u32, PayError> writes(host.Wallet)
 task take(mut n: u32) writes(host.Log)
 task heal(who: EntityId) writes(who.Health)
 event Chat(line: str)
+asset Route { points: List<Vec3> }

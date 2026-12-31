@@ -53,6 +53,7 @@ spec, `B` from Part B.
 | E0705 | a contract calls something that is not a pure `fn` | 20 |
 | E0706 | a wrong annotation | 22 |
 | E0707 | a `flow` reaches `self` | 6 |
+| E0708 | the value of a `@range` constant cannot be worked out | 22 |
 | E0801 | `dt()` outside a system | 18 |
 | E0802 | the frame of a behavior or flow is over 1,024 bytes | B4 |
 | E0803 | a wrong system parameter | 18 |

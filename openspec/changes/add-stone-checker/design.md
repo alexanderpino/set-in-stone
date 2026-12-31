@@ -16,7 +16,7 @@
 
 **D2 Headers** use the same parser in a header mode. A file holds `host name` sections; the CLI takes `--host` files and searches nothing. Names inside headers resolve over all loaded sections. In scripts `use` governs names used in bodies and types; effect clauses may name any loaded component and any `host.R`. `readonly` binds scripts, not commands and tasks. A component named only in a header effect (`who.Wallet`) is an opaque name. All declarations of script files are shared, except plain `fn` and top-level `let` (rule 5); duplicate shared names are refused.
 
-**D3 Diagnostics.** Each has its file, a span, an optional `declared_at` with its own file, and an optional fix with its own range. Codes are `H0xxx` for headers and `E0xxx` for scripts, one constant table, listed in `docs/errors.md`. At most one primary error per block; errors with the same cause (a missing `use`, a broken declaration) are reported once per file. A fix is `certain` only when applying it removes the error.
+**D3 Diagnostics.** Each has its file, a span, an optional `declared_at` with its own file, and an optional fix with its own range. Codes are `H0xxx` for headers and `E0xxx` for scripts, one constant table, listed in `docs/errors.md`. At most one primary error per block; errors with the same cause (a missing `use`, a broken declaration) are reported once per file. A fix is `certain` only when applying it removes the error and leaves none in what it wrote. Adding `mut` at a call is `certain` only when the marked call passes its own checks (writable, whole state, no overlap), run silently, and the call is not inside a `race` or `sync` arm.
 
 | Codes | Rules |
 |---|---|
@@ -47,12 +47,23 @@
 
 **D12 The checked module** (`stone/check.hpp`): trees, header model, symbol per name, type per expression, per routine its parameters, effects, checkpoints and frame size. The interpreter lowers it.
 
+**D14 `@range`** is judged after all constants, which are worked out in dependency order, each in its own type: integers exactly, `f32` and `Angle` rounded after every step. A value is literals, `ZERO`, constants (of a header too: its written value is the value), parentheses, `-` and `+ - * / %`. Anything else is E0708, never a silent pass. A written type wraps at most 16 `Option`, `Result` or `List` (E0211). An `invariant` names no top-level `let` (rule 20).
+
 **D13 Tests.** Accepted and rejected scripts per code, the five review cases, the Part C header and examples, every certain fix applied and rechecked, a timing test, the fuzzer extended.
 
 ## Risks / Trade-offs
 
 - [The spec leaves typing open] → D4 to D9 write the choices down.
 - [Large change] → names and types can merge before the flow rules if needed.
+
+## Deferred
+
+| Not yet | Kept possible | Trigger |
+|---|---|---|
+| `if` and struct fields in a `@range` value | E0708 refuses them, so accepting later breaks no script | the interpreter: its constant evaluator replaces `number_of` |
+| A constant computed from a tunable one is judged for the default only | dependency order is already known | live editing of parameters |
+| Names with equal 64-bit FNV-1a hashes share a bucket under any seed | the index is behind `HashIndex` | compiling scripts from untrusted authors |
+| The nesting limit is not applied to inferred types; past 32 a value counts as not storable | one constant, `kMaxTypeDepth` | a script that hits it |
 
 ## Open Questions
 
