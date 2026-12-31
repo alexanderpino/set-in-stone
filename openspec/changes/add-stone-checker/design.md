@@ -47,7 +47,7 @@
 
 **D12 The checked module** (`stone/check.hpp`): trees, header model, symbol per name, type per expression, per routine its parameters, effects, checkpoints and frame size. The interpreter lowers it.
 
-**D14 `@range`** is judged after all constants, which are worked out in dependency order, each in its own type: integers exactly, `f32` and `Angle` rounded after every step. A value is literals, `ZERO`, constants (of a header too: its written value is the value), parentheses, `-` and `+ - * / %`. Anything else is E0708, never a silent pass. A written type wraps at most 16 `Option`, `Result` or `List` (E0211). An `invariant` names no top-level `let` (rule 20).
+**D14 `@range`** is judged after all constants, which are worked out in dependency order, each in its own type: integers exactly, `Duration` in whole nanoseconds, `f32` and `Angle` rounded after every step. A constant already in error is not judged again. A value is literals, `ZERO`, constants (of a header too: its written value is the value), parentheses, `-` and `+ - * / %`. Anything else is E0708, never a silent pass. A written type wraps at most 16 `Option`, `Result` or `List` (E0211). An `invariant` names no top-level `let` (rule 20).
 
 **D13 Tests.** Accepted and rejected scripts per code, the five review cases, the Part C header and examples, every certain fix applied and rechecked, a timing test, the fuzzer extended.
 
