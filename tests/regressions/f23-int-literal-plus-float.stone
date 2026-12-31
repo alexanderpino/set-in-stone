@@ -1,0 +1,5 @@
+// expect: E0202
+use t
+fn f(x: f32) -> f32 {
+    x + 1
+}

@@ -46,7 +46,12 @@ add_library(stone_compiler STATIC
     src/format.cpp
     src/cards.cpp
     src/slots.cpp
-    src/edits.cpp)
+    src/edits.cpp
+    src/check/types.cpp
+    src/check/declare.cpp
+    src/check/body.cpp
+    src/check/flow.cpp
+    src/check/check.cpp)
 target_include_directories(stone_compiler PUBLIC include)
 target_link_libraries(stone_compiler PRIVATE stone_flags)
 

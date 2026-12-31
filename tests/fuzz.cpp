@@ -4,6 +4,7 @@
 #include <cstring>
 
 #include "generator.hpp"
+#include "stone/check.hpp"
 #include "support.hpp"
 
 namespace {
@@ -94,7 +95,45 @@ std::string make_input(std::uint64_t seed, std::uint64_t index, const std::vecto
     std::exit(1);
 }
 
-void run(std::uint64_t index, const std::string& input) {
+// The checker takes any text, as a script or as a header, and answers with diagnostics that are valid JSON.
+void check(std::uint64_t index, const std::string& script, const std::string& header) {
+    const stone::SourceInput sources[] = {{"h.stonehost", header, true}, {"f.stone", script, false}};
+    auto module = stone::check(sources);
+    if (!module) fail(index, "check returned an error", script);
+    auto report = stone::check_json(*module);
+    if (!report || !stone::json::parse(stone::view(*report))) fail(index, "bad check JSON", script);
+    if (!module->ok()) return;
+    auto schema = stone::schema_json(*module);
+    if (!schema || !stone::json::parse(stone::view(*schema))) fail(index, "bad schema JSON", script);
+}
+
+// Lines of an example moved, doubled or dropped: often still valid syntax, seldom still valid Stone.
+std::string shuffled_example(std::uint64_t index, const std::vector<std::string>& corpus) {
+    Random random{index * 0x9E3779B97F4A7C15ull};
+    const std::string& source = corpus[random.below(std::size(support::kExamples))];
+    std::vector<std::string> lines;
+    for (std::size_t at = 0; at < source.size();) {
+        const std::size_t end = source.find('\n', at);
+        lines.push_back(source.substr(at, end - at + 1));
+        at = end == std::string::npos ? source.size() : end + 1;
+    }
+    for (std::size_t n = 1 + random.below(4); n > 0 && lines.size() > 1; --n) {
+        const std::size_t a = random.below(lines.size()), b = random.below(lines.size());
+        switch (random.below(3)) {
+            case 0: lines.erase(lines.begin() + static_cast<std::ptrdiff_t>(a)); break;
+            case 1: lines.insert(lines.begin() + static_cast<std::ptrdiff_t>(a), std::string(lines[b])); break;
+            default: std::swap(lines[a], lines[b]); break;
+        }
+    }
+    std::string out;
+    for (const std::string& line : lines) out += line;
+    return out;
+}
+
+void run(std::uint64_t index, const std::string& input, const std::vector<std::string>& corpus, const std::string& header) {
+    check(index, "use core, d2, ai, quest\n" + input, header);
+    if (index % 16 == 0) check(index, shuffled_example(index, corpus), header);
+    if (index % 16 == 1) check(index, input, input);  // as its own header
     auto tree = stone::parse(input);
     if (!tree) fail(index, "parse returned an error", input);
     if (support::leaves_of(*tree) != input) fail(index, "not lossless", input);
@@ -151,6 +190,11 @@ int main(int argc, char** argv) {
         std::puts("fuzz: golden files not found");
         return 1;
     }
+    const std::string header = support::read_file(std::string(STONE_SOURCE_DIR) + "/tests/golden/host.stonehost");
+    if (header.empty()) {
+        std::puts("fuzz: host header not found");
+        return 1;
+    }
     const std::uint64_t begin = only >= 0 ? static_cast<std::uint64_t>(only) : 0;
     const std::uint64_t end = only >= 0 ? begin + 1 : iterations;
     double slowest = 0;
@@ -159,7 +203,7 @@ int main(int argc, char** argv) {
         const std::string input = make_input(seed, i, corpus);
         if (only >= 0) std::printf("%s\n", input.c_str());
         const auto start = std::chrono::steady_clock::now();
-        run(i, input);
+        run(i, input, corpus, header);
         const double seconds = std::chrono::duration<double>(std::chrono::steady_clock::now() - start).count();
         if (seconds > slowest) slowest = seconds, slowest_input = i;
         if (seconds > kHangSeconds) fail(i, "took too long", input);

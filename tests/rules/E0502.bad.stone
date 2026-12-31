@@ -1,0 +1,6 @@
+use t
+behavior b() {
+    let t = title(self)
+    wait 1s
+    wait say(t)
+}

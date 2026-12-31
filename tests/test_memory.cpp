@@ -1,6 +1,7 @@
 #include <cstdlib>
 
 #include "harness.hpp"
+#include "stone/check.hpp"
 #include "support.hpp"
 
 namespace {
@@ -141,4 +142,35 @@ STONE_TEST(memory, json_reads_what_it_writes) {
     for (const char* bad : {"", "{", "[1,]", "{\"a\"}", "01", "\"\\ud800\"", "nul", "1 2", "\"\n\""})
         CHECK_MSG(!stone::json::parse(bad), bad);
     CHECK(!stone::json::parse(std::string(100'000, '[')));
+}
+
+STONE_TEST(memory, every_failed_allocation_in_the_checker_is_reported) {
+    const std::string header = support::read_file(std::string(STONE_SOURCE_DIR) + "/tests/golden/host.stonehost");
+    const std::string guard = support::golden("guard"), quest = support::golden("quest");
+    // accepted scripts, then one with errors of several stages
+    const std::string broken = "use core\nfn f(n: i32) -> f32 {\n    missing(n)\n}\nbehavior b() {\n    loop {\n    }\n}\n";
+    for (int round = 0; round < 2; ++round) {
+        const stone::SourceInput good[] = {{"h", header, true}, {"g", guard, false}, {"q", quest, false}};
+        const stone::SourceInput bad[] = {{"h", header, true}, {"b", broken, false}};
+        const std::span<const stone::SourceInput> inputs = round == 0 ? std::span(good) : std::span<const stone::SourceInput>(bad);
+        bool finished = false;
+        for (long n = 0; n < 20000 && !finished; ++n) {
+            Failing state;
+            state.fail_at = n;
+            {
+                auto module = stone::check(inputs, failing_allocator(state));
+                if (!module) {
+                    CHECK(module.error().code == stone::ErrorCode::OutOfMemory);
+                } else {
+                    auto report = stone::check_json(*module);
+                    auto schema = stone::schema_json(*module);
+                    if (report && schema && state.allocations <= n) finished = true;
+                    else CHECK(state.allocations > n);  // a swallowed failure would show as success
+                }
+            }
+            CHECK(state.live == 0);
+            if (state.live != 0) return;
+        }
+        CHECK(finished);
+    }
 }

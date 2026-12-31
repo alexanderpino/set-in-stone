@@ -1,0 +1,8 @@
+// expect: E0603
+use t
+behavior b() {
+    sync {
+        one => wait heal(self)
+        two => wait heal(self)
+    }
+}

@@ -1,0 +1,10 @@
+// expect: E0802
+use t
+fn big() -> List<Vec3, 100> {
+    []
+}
+behavior b() {
+    for x in big() {
+        wait tick
+    }
+}

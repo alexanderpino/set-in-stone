@@ -1,0 +1,2 @@
+host h
+command c(x: EntityId) writes(x.Health)

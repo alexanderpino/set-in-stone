@@ -1,0 +1,7 @@
+// expect: E0203
+use t
+behavior b()
+    emits(nothing)
+{
+    wait tick
+}

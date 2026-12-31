@@ -1,0 +1,4 @@
+use t
+system s(mut h: Health) {
+    h.hp = h.max
+}

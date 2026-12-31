@@ -1,0 +1,3 @@
+// expect: H0002
+host h
+command remember(path: List<Vec3>) writes(host.Log)

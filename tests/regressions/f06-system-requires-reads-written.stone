@@ -1,0 +1,5 @@
+// expect: E0703
+use t
+system s(mut h: Health) requires all(Health).len() > 0 {
+    h.hp = 0.0
+}

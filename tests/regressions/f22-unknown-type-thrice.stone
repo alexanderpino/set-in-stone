@@ -1,0 +1,5 @@
+// expect: E0201
+use t
+fn f(a: Nope) {}
+fn g(a: Nope) {}
+fn h(a: Nope) {}

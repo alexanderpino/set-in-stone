@@ -1,0 +1,6 @@
+// expect: E0705
+use t
+state S {
+    t: Time
+    invariant t < now()
+}

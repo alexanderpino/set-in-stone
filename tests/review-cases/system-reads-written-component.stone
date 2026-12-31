@@ -1,0 +1,7 @@
+// expect: E0703
+use t
+system follow(mut m: Mover, f: Follow) {
+    if let Some(other) = f.target.Mover {
+        m.vel = other.vel
+    }
+}

@@ -1,0 +1,8 @@
+// expect: E0703
+use t
+fn shout() {
+    ping()
+}
+system s(mut h: Health) {
+    shout()
+}

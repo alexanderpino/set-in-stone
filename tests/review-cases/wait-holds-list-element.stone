@@ -1,0 +1,17 @@
+// expect: E0305 E0603
+use t
+struct Slot { charge: u32 }
+state Belt { slots: List<Slot, 4> }
+behavior refill(mut slot: Slot) {
+    wait 1s
+    slot.charge += 1
+}
+behavior b(mut st: Belt) {
+    race {
+        fill => wait refill(mut st.slots[2])
+        drop => {
+            wait 500ms
+            st.slots.clear()
+        }
+    }
+}

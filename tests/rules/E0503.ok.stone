@@ -1,0 +1,8 @@
+use t
+state S { n: u32 }
+behavior inner(mut st: S) {
+    wait tick
+}
+behavior b(mut st: S) {
+    wait inner(mut st)
+}

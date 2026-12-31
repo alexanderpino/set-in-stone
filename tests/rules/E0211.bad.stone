@@ -1,0 +1,2 @@
+use t
+fn f(x: Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<Option<u32>>>>>>>>>>>>>>>>>) {}

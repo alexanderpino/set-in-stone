@@ -1,0 +1,4 @@
+use t
+fn f(x: f32) -> f32 requires twice(x) > 0.0 {
+    x
+}

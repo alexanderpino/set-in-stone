@@ -1,0 +1,4 @@
+use t
+flow f() {
+    wait go(Vec3 { x: 0.0, y: 0.0, z: 0.0 })
+}

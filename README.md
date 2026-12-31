@@ -1,6 +1,6 @@
 # Stone
 
-Parser, formatter and cards for `stone-spec-v1.0.md` (OpenSpec change `add-stone-syntax`).
+Parser, checker, formatter and cards for `stone-spec-v1.0.md`. There is no interpreter or VM yet.
 
 ## Build and test
 
@@ -26,13 +26,19 @@ A failing fuzz input is printed with its number; `stone_fuzz --only N` runs it a
 ## Use
 
 ```sh
-stonec check --format=agent file.stone     # exit 1 when there are errors
+stonec check --host game.stonehost a.stone b.stone    # types and rules; exit 1 when there are errors
+stonec check --format=agent --host game.stonehost a.stone
+stonec check --schema --host game.stonehost a.stone   # inferred effects and frame sizes
 stonec fmt [--write | --check] file.stone
 stonec cards file.stone                    # card data as JSON
 stonec cards file.stone --edit edits.json [--write]
 ```
 
-The JSON shapes are in `openspec/changes/archive/2026-12-31-add-stone-syntax/design.md`, D6.
+A header declares what the host offers (spec Part C); a script sees a section only when `use` names it, and the checker
+searches for no files itself. All scripts given together share their declarations, except plain `fn` and top-level `let`.
+Error codes are in `docs/errors.md`. The JSON shapes are in
+`openspec/changes/archive/2026-12-31-add-stone-syntax/design.md`, D6; `check` adds `file` to an error or `declared_at`
+in another file than the first script, and `span` to a fix that replaces another range than the error's.
 
 ## Layout
 
@@ -40,5 +46,6 @@ The JSON shapes are in `openspec/changes/archive/2026-12-31-add-stone-syntax/des
 |---|---|
 | `include/stone/` | public headers |
 | `src/` | `lexer`, `parser` (tree), `format`, `diagnostics`, `cards` and `slots` (card model), `edits` |
+| `src/check/` | checker: `declare`, `types`, `body` (typing and local rules), `flow` (waits, effects, arms, frames) |
 | `tools/stonec/` | command line |
 | `tests/` | own harness, suites, generator, fuzzer, CLI and token checks |

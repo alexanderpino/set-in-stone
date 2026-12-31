@@ -1,0 +1,8 @@
+// expect: E0209
+use t
+fn f(e: PayError) -> u32 {
+    match e {
+        Poor => 1
+        _ => 0
+    }
+}

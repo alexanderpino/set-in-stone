@@ -1,0 +1,7 @@
+// expect: E0705
+use t
+let CAP: u32 = 3
+state Full {
+    n: u32 = 0
+    invariant n <= CAP
+}

@@ -1,0 +1,2 @@
+host h
+task c(o: enum E) -> E writes(host.Log)

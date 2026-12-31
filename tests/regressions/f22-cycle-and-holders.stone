@@ -1,0 +1,5 @@
+// expect: E0206
+use t
+struct A { a: A }
+struct B { a: A }
+struct C { b: B }

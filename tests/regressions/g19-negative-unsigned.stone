@@ -1,0 +1,7 @@
+// expect: E0202
+use t
+fn f() -> u32 {
+    let neg = -1
+    let u: u32 = neg
+    u
+}

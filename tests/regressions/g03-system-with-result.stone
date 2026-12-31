@@ -1,0 +1,6 @@
+// expect: E0803
+use t
+system s(mut h: Health) -> u32 {
+    h.hp = 0.0
+    1
+}

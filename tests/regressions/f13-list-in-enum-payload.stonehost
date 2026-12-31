@@ -1,0 +1,4 @@
+// expect: H0002
+host h
+enum Bag { Items(List<u32>), Empty }
+command c(b: Bag) writes(host.Log)

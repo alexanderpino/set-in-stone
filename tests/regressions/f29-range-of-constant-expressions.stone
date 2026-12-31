@@ -1,0 +1,8 @@
+// expect: ok
+use t
+let B: f32 = 2.0
+@range(1.0, 5.0) let A: f32 = (2.0)
+@range(1.0, 5.0) let C: f32 = 1.0 + 1.0
+@range(1.0, 5.0) let D: f32 = B
+@range(1s, 5s) let E: Duration = 1s + 500ms
+@range(0, 10) let F: u32 = 7 / 2 * 3

@@ -1,0 +1,7 @@
+use t
+flow f() {
+    wait tick
+}
+behavior b() {
+    wait f()
+}

@@ -1,0 +1,10 @@
+// expect: ok
+use t
+enum V { P(bool, u32), Q }
+fn f(v: V) -> u32 {
+    match v {
+        V::P(true, n) => n
+        V::P(false, n) => n
+        V::Q => 0
+    }
+}

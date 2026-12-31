@@ -1,0 +1,8 @@
+// expect: E0502
+use t
+behavior b() {
+    let xs = wait on Chat(_)
+    let first = xs[0]
+    wait 1s
+    let n = first.line
+}

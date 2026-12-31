@@ -1,0 +1,4 @@
+use t
+system s(h: Health) {
+    h.hp = 1.0
+}

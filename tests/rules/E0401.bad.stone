@@ -1,0 +1,5 @@
+use t
+flow f() {
+    let me = self
+    wait tick
+}

@@ -1,0 +1,8 @@
+use t
+behavior b() {
+    loop {
+        if alive(self) {
+            wait tick
+        }
+    }
+}

@@ -1,0 +1,2 @@
+use t
+fn f() -> f32 { twice(1.0) }

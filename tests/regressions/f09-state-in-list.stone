@@ -1,0 +1,6 @@
+// expect: E0501
+use t
+state S { n: u32 }
+fn f(s: S) {
+    let x = [s]
+}

@@ -1,0 +1,12 @@
+// expect: E0302
+use t
+fn bump(mut v: u32) {
+    v += 1
+}
+behavior b() {
+    let mut x: u32 = 1
+    sync {
+        a => bump(x)
+        c => x = 2
+    }
+}

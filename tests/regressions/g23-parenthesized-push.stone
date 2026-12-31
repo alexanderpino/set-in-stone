@@ -1,0 +1,5 @@
+// expect: E0701
+use t
+fn f(mut xs: List<u32, 4>) {
+    (xs.push(1))
+}

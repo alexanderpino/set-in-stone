@@ -1,0 +1,30 @@
+host core
+component Transform { pos: Vec3, rot: Quat } readonly
+component Velocity { linear: Vec3 }
+component Health { hp: f32, max: f32 }
+let UP: Vec3 = Vec3 { x: 0.0, y: 1.0, z: 0.0 }
+fn look_at(from: Vec3, to: Vec3) -> Quat pure
+command damage(target: EntityId, amount: f32) writes(target.Health)
+host d2
+component Facing { dir: Vec2 } readonly
+component Velocity2 { linear: Vec2 }
+component Hurtbox { enabled: bool }
+enum Action { Jump, Dash }
+event Pressed(who: EntityId, action: Action)
+host ai
+asset Route { points: List<Vec3> } requires points.len() > 0
+component Perception { target: Option<EntityId>, last_seen: Vec3 } readonly
+component Anim { clip: str<32> }
+enum MoveResult { Arrived, Blocked }
+task move_to(goal: Vec3, speed: f32) -> MoveResult reads(self.Transform) writes(self.Velocity) restarts
+task play_anim(clip: str) writes(self.Anim)
+command alert_allies(target: EntityId, radius: f32) reads(any.Transform) writes(any.Perception)
+host quest
+enum Zone { MillRuins, BanditCamp }
+enum PayError { TooPoor(u32), Refused }
+fn in_zone(who: EntityId, zone: Zone) -> bool reads(any.Transform)
+fn cleared(zone: Zone) -> bool reads(host.Quest)
+task talk(who: EntityId, line: str) external writes(host.Dialogue)
+task ask(who: EntityId, line: str, options: enum E) -> E external writes(host.Dialogue)
+task pay(who: EntityId, amount: u32) -> Result<u32, PayError> writes(who.Wallet)
+command finish_quest(success: bool) writes(host.Quest)

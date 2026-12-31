@@ -1,0 +1,7 @@
+// expect: E0203
+use t
+behavior b()
+    reads(self.Nonsense)
+{
+    wait tick
+}

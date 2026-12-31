@@ -1,0 +1,9 @@
+// expect: E0302
+use t
+fn sw(mut a: u32, b: u32) {
+    a = b
+}
+fn f() {
+    let mut x: u32 = 1
+    sw(x, x)
+}

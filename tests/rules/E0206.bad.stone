@@ -1,0 +1,2 @@
+use t
+struct S { next: Option<S> }

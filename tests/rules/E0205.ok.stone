@@ -1,0 +1,7 @@
+use t
+fn f(k: Kind) -> f32 {
+    match k {
+        Kind::A => 1.0
+        Kind::B => 2.0
+    }
+}

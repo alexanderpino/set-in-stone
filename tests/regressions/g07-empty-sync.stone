@@ -1,0 +1,8 @@
+// expect: E0601
+use t
+behavior b() {
+    loop {
+        sync {
+        }
+    }
+}

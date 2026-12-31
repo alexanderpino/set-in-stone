@@ -1,0 +1,3 @@
+// expect: ok
+use t
+@range(0s, 5s) let A: Duration = Duration::ZERO

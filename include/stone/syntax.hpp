@@ -24,7 +24,9 @@ enum class Kind : std::uint8_t {
     // Expressions
     LiteralExpr, NameExpr, PathExpr, ParenExpr, ListExpr, StructExpr, StructField, BlockExpr, UnaryExpr,
     BinaryExpr, FieldExpr, CallExpr, IndexExpr, ArgList, MutArg, IfExpr, IfLetExpr, ElseClause, MatchExpr,
-    RaceExpr, SyncExpr, WaitExpr, EveryClause, Pattern, ErrorNode
+    RaceExpr, SyncExpr, WaitExpr, EveryClause, Pattern, ErrorNode,
+    // Host headers only
+    HostItem, ComponentItem, EventItem, AssetItem, CommandItem, TaskItem
 };
 
 struct Token {
@@ -80,7 +82,10 @@ struct Tree {
 // Always yields a tree; syntax errors are in tree.diagnostics.
 Expected<Tree> parse(std::string_view source, Allocator allocator = default_allocator());
 
-// Compact JSON for coding agents (B-section free; see the stone-syntax spec).
+// A host header: `host name` sections of declarations without bodies.
+Expected<Tree> parse_header(std::string_view source, Allocator allocator = default_allocator());
+
+// Compact JSON for coding agents (see the stone-syntax spec).
 Expected<Text> diagnostics_json(const Tree& tree, std::string_view file_name);
 
 // True when both trees hold the same nodes and tokens, ignoring trivia and separating commas.

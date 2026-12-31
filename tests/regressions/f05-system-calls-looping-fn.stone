@@ -1,0 +1,9 @@
+// expect: E0702
+use t
+fn spin() {
+    while true {
+    }
+}
+system s(mut h: Health) {
+    spin()
+}

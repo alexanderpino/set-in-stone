@@ -1,0 +1,5 @@
+use t
+behavior b() {
+    hold self.Health.hp = 1.0
+    wait tick
+}

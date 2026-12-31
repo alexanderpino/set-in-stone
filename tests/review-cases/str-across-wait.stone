@@ -1,0 +1,7 @@
+// expect: E0502
+use t
+behavior b() {
+    let name = title(self)
+    wait 1s
+    wait say(name)
+}

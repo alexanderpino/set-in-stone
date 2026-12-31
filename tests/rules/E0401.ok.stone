@@ -1,0 +1,5 @@
+use t
+behavior b() {
+    let me = self
+    wait tick
+}

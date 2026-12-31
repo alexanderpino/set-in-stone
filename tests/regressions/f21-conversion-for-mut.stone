@@ -1,0 +1,9 @@
+// expect: E0202
+use t
+fn bump(mut x: f32) {
+    x += 1.0
+}
+fn f() {
+    let mut x: u32 = 1
+    bump(x)
+}

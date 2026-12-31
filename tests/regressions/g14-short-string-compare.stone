@@ -1,0 +1,5 @@
+// expect: ok
+use t
+fn f(s: str<4>) -> bool {
+    s == "hello"
+}

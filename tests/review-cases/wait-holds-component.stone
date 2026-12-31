@@ -1,0 +1,9 @@
+// expect: E0305
+use t
+behavior ramp(mut m: Mover) {
+    wait 1s
+    m.vel = Vec3 { x: 1.0, y: 0.0, z: 0.0 }
+}
+behavior b() {
+    wait ramp(mut self.Mover)
+}
