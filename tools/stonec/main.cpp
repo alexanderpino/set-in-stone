@@ -9,6 +9,7 @@
 #endif
 
 #include "stone/cards.hpp"
+#include "stone/check.hpp"
 #include "stone/format.hpp"
 #include "stone/json.hpp"
 
@@ -19,7 +20,7 @@ constexpr int kRejected = 1;
 constexpr int kUsage = 2;
 
 constexpr const char* kHelp =
-    "usage: stonec check [--format=agent] FILE...\n"
+    "usage: stonec check [--format=agent] [--schema] [--host HEADER]... [FILE...]\n"
     "       stonec fmt [--write | --check] FILE\n"
     "       stonec cards FILE [--edit EDITS.json [--write]]\n";
 
@@ -99,40 +100,66 @@ stone::Expected<stone::Tree> load(const char* path, int& status) {
     return tree;
 }
 
+// One `file:line:col: code: message` line per error, read back from the checker's JSON.
+bool print_report(std::string_view report) {
+    auto document = stone::json::parse(report);
+    if (!document) return false;
+    const auto main_file = document->root().get("file").str();
+    for (auto error = document->root().get("errors").first(); error; error = error.next()) {
+        const auto span = error.get("span");
+        const auto file = error.get("file") ? error.get("file").str() : main_file;
+        const auto code = error.get("code").str();
+        const auto message = error.get("message").str();
+        std::printf("%.*s:%d:%d: %.*s: %.*s\n", static_cast<int>(file.size()), file.data(),
+                    static_cast<int>(span.get("line").number()), static_cast<int>(span.get("col").number()),
+                    static_cast<int>(code.size()), code.data(), static_cast<int>(message.size()), message.data());
+    }
+    return true;
+}
+
 int check(int count, char** args) {
-    bool agent = false;
-    int status = kOk;
-    int files = 0;
+    bool agent = false, schema = false;
+    stone::Vec<const char*> paths;
+    stone::Vec<bool> headers;
     for (int i = 0; i < count; ++i) {
         const std::string_view arg = args[i];
+        const bool host = arg == "--host";
         if (arg == "--format=agent") agent = true;
         else if (arg == "--format=human") agent = false;
-        else if (arg.starts_with("--")) return io_error("unknown option", args[i]);
+        else if (arg == "--schema") schema = true;
+        else if (host && i + 1 == count) return io_error("--host needs a file", args[i]);
+        else if (!host && arg.starts_with("--")) return io_error("unknown option", args[i]);
+        else if (!paths.push(host ? args[++i] : args[i]) || !headers.push(host)) return io_error("out of memory", args[i]);
     }
-    for (int i = 0; i < count; ++i) {
-        if (std::string_view(args[i]).starts_with("--")) continue;
-        ++files;
-        int failed = kOk;
-        auto tree = load(args[i], failed);
-        if (!tree) {
-            status = kUsage;
-            continue;
-        }
-        if (agent) {
-            auto json = stone::diagnostics_json(*tree, args[i]);
-            if (!json) return library_error(json.error(), args[i]);
-            print(stone::view(*json));
-            print("\n");
-        } else {
-            print_human(stdout, *tree, args[i]);
-        }
-        if (tree->has_errors() && status == kOk) status = kRejected;
-    }
-    if (files == 0) {
+    if (paths.empty()) {
         std::fputs(kHelp, stderr);
         return kUsage;
     }
-    return status;
+    // every file is read before any view into the texts is taken
+    stone::Vec<char> bytes;
+    stone::Vec<std::size_t> ends;
+    for (const char* path : paths) {
+        stone::Text source;
+        if (!read_file(path, source)) return io_error("cannot read", path);
+        if (!bytes.append(source.data(), source.size()) || !ends.push(bytes.size())) return io_error("out of memory", path);
+    }
+    stone::Vec<stone::SourceInput> inputs;
+    for (std::size_t i = 0; i < paths.size(); ++i) {
+        const std::size_t begin = i == 0 ? 0 : ends[i - 1];
+        if (!inputs.push({paths[i], std::string_view(bytes.data() + begin, ends[i] - begin), headers[i]}))
+            return io_error("out of memory", paths[i]);
+    }
+    auto module = stone::check(std::span<const stone::SourceInput>(inputs.data(), inputs.size()));
+    if (!module) return library_error(module.error(), paths[0]);
+    auto report = schema && module->ok() ? stone::schema_json(*module) : stone::check_json(*module);
+    if (!report) return library_error(report.error(), paths[0]);
+    if (agent || (schema && module->ok())) {
+        print(stone::view(*report));
+        print("\n");
+    } else if (!print_report(stone::view(*report))) {
+        return io_error("cannot render the report of", paths[0]);
+    }
+    return module->ok() ? kOk : kRejected;
 }
 
 int fmt(int count, char** args) {

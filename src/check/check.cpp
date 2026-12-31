@@ -214,6 +214,15 @@ Expected<Text> schema_json(const CheckedModule& m) {
     out.key("scripts"), out.begin_array();
     for (const Routine& routine : m.routines) {
         const Decl& d = m.decls[routine.decl];
+        if (d.header) continue;  // a header states its effects itself
+        // writing includes reading
+        const auto written = [&](const Effect& read) {
+            const EffectKind as_write = read.kind == EffectKind::ReadsSelf ? EffectKind::WritesSelf
+                                        : read.kind == EffectKind::ReadsAny ? EffectKind::WritesAny : EffectKind::WritesHost;
+            for (std::uint32_t i = routine.effects; i != kNoIndex; i = m.effects[i].next)
+                if (m.effects[i].kind == as_write && m.effects[i].name == read.name) return true;
+            return false;
+        };
         out.begin_object();
         out.key("name"), out.string(d.name);
         out.key("kind"), out.string(routine_kind(d.kind));
@@ -223,7 +232,10 @@ Expected<Text> schema_json(const CheckedModule& m) {
             for (std::uint32_t i = routine.effects; i != kNoIndex; i = m.effects[i].next) {
                 const Effect& e = m.effects[i];
                 const char* prefix = e.kind == self ? "self." : e.kind == any ? "any." : e.kind == host ? "host." : nullptr;
-                if (prefix == nullptr) continue;
+                if (prefix == nullptr || (e.kind == self && self == EffectKind::ReadsSelf && written(e)) ||
+                    (e.kind == any && any == EffectKind::ReadsAny && written(e)) ||
+                    (e.kind == host && host == EffectKind::ReadsHost && written(e)))
+                    continue;
                 name.clear();
                 TextOut text{name};
                 if (e.kind != EffectKind::Emits) text.put(prefix);

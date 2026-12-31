@@ -14,13 +14,15 @@ def run(*args, code=0):
     return done.stdout
 
 
+HOST = str(GOLDEN / "host.stonehost")
+
 with tempfile.TemporaryDirectory() as scratch:
     work = pathlib.Path(scratch)
     for name in ("dash", "guard", "quest"):
         source = (GOLDEN / f"{name}.stone").read_bytes().replace(b"\r\n", b"\n")
         path = work / f"{name}.stone"
         path.write_bytes(source)
-        assert json.loads(run("check", "--format=agent", str(path)))["ok"]
+        assert json.loads(run("check", "--format=agent", "--host", HOST, str(path)))["ok"]
         assert run("fmt", str(path)) == source
         run("fmt", "--check", str(path))
         path.write_bytes(source.replace(b"    ", b"  "))
@@ -52,6 +54,24 @@ with tempfile.TemporaryDirectory() as scratch:
     assert script.read_bytes() == original
     edits.write_text('{"edits":[{"op":"delete","id":"r/9"}]}')
     assert not json.loads(run("cards", str(script), "--edit", str(edits), code=1))["ok"]
+
+    # the three examples together, with the schema of what they do
+    examples = [str(work / f"{name}.stone") for name in ("dash", "guard", "quest")]
+    schema = json.loads(run("check", "--schema", "--host", HOST, *examples))
+    fight = next(s for s in schema["scripts"] if s["name"] == "fight")
+    assert fight["emits"] == ["damage"] and 0 < fight["frame_bytes"] <= 1024, fight
+    # the header alone
+    assert json.loads(run("check", "--format=agent", "--host", HOST))["ok"]
+    # a section nobody declares, and a semantic error in one of two files
+    report = json.loads(run("check", "--format=agent", str(work / "guard.stone"), code=1))
+    assert report["errors"][0]["code"] == "E0104", report
+    wrong = work / "wrong.stone"
+    wrong.write_bytes(b"fn f(n: i32) -> f32 { n }\n")
+    report = json.loads(run("check", "--format=agent", "--host", HOST, examples[0], str(wrong), code=1))
+    assert [e["file"] for e in report["errors"]] == [str(wrong)], report
+    assert report["errors"][0]["fix"] == {"replace_with": "f32(n)", "confidence": "certain"}
+    assert b":1:" in run("check", "--host", HOST, str(wrong), code=1)
+    run("check", "--host", code=2)
 
     run("check", str(work / "missing.stone"), code=2)
     run("nonsense", code=2)

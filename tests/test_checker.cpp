@@ -1,5 +1,6 @@
 // The checker against the scripts in tests/rules and tests/review-cases and the Part C examples.
 #include <algorithm>
+#include <chrono>
 #include <filesystem>
 #include <system_error>
 
@@ -220,6 +221,12 @@ STONE_TEST(checker, schema_lists_inferred_effects) {
     REQUIRE(document);
     bool found = false;
     for (auto item = document->root().get("scripts").first(); item; item = item.next()) {
+        CHECK_MSG(item.get("file").str() != "host.stonehost", std::string(item.get("name").str()));
+        if (item.get("name").str() == "player_dash") {
+            std::string reads;
+            for (auto e = item.get("reads").first(); e; e = e.next()) reads += std::string(e.str()) + " ";
+            CHECK_MSG(reads == "self.Facing ", reads);  // what is written is not listed as read too
+        }
         if (item.get("name").str() != "fight") continue;
         found = true;
         std::string emits;
@@ -242,4 +249,32 @@ STONE_TEST(checker, nested_loops_and_structs_end_quickly) {
         structs += "struct S" + std::to_string(i) + " { a: S" + std::to_string(i + 1) + ", b: S" + std::to_string(i + 1) + " }\n";
     structs += "struct S30 { n: u32 }\nstate Keep { s: S0 }\n";
     CHECK(run({{"s.stone", structs, false}}).empty());
+}
+
+// Requirement: a 500-line script is checked in under 50 ms at p99 in a release build.
+STONE_TEST(checker, five_hundred_lines_are_checked_in_time) {
+    std::string script = "use core, ai\n";
+    int lines = 1;
+    for (int i = 0; lines < 500; ++i) {
+        const std::string n = std::to_string(i);
+        script += "state S" + n + " {\n    target: EntityId\n    count: u32 = 0\n}\n"
+                  "behavior b" + n + "(mut st: S" + n + ")\n    writes(self.Velocity)\n{\n"
+                  "    loop {\n        if let Some(t) = st.target.Transform {\n            let d = distance(self.Transform.pos, t.pos)\n"
+                  "            if d > 2.0 {\n                wait move_to(t.pos, 3.0)\n            } else {\n"
+                  "                damage(st.target, d * 2.0)\n            }\n        }\n"
+                  "        st.count = min(st.count + 1, 100)\n        wait 100ms\n    }\n}\n";
+        lines += 20;
+    }
+    std::vector<Source> sources{load(kTests + "golden/host.stonehost"), {"big.stone", script, false}};
+    CHECK_MSG(run(sources).empty(), listing(run(sources)));
+    std::vector<double> times;
+    for (int i = 0; i < 100; ++i) {
+        const auto start = std::chrono::steady_clock::now();
+        const auto reports = run(sources);
+        times.push_back(std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - start).count());
+    }
+    std::sort(times.begin(), times.end());
+    std::printf("  checked %d lines: median %.2f ms, p99 %.2f ms\n", lines, times[50], times[98]);
+    // the limit is for release builds; sanitizers make the same work many times slower
+    if (!STONE_SANITIZED) CHECK(times[98] < 50.0);
 }

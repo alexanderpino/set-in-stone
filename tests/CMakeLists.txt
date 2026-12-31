@@ -8,7 +8,7 @@ add_executable(stone_tests
     test_memory.cpp
     test_checker.cpp)
 target_link_libraries(stone_tests PRIVATE stone_compiler stone_flags)
-target_compile_definitions(stone_tests PRIVATE STONE_SOURCE_DIR="${PROJECT_SOURCE_DIR}")
+target_compile_definitions(stone_tests PRIVATE STONE_SOURCE_DIR="${PROJECT_SOURCE_DIR}" STONE_SANITIZED=$<BOOL:${STONE_SANITIZE}>)
 
 stone_copy_asan_runtime(stone_tests)
 
